@@ -13,7 +13,8 @@ DSH-Mizar 的 Android 客户端：在手机上查看 DSH agent 的会话、读�
 - `localagent/` —— 实验性的本地 Agent：QuickJS 跑 iOS `LocalKernel` 的同一份 TS 内核（仅前台）。
 - `plugin/` —— 旧的 `dsh-mizar` 主机插件镜像，仅供本地开发与回归。
 
-构建环境、对真实宿主跑通链路、与 iOS 客户端的差异，见 [docs/android.md](docs/android.md)。
+构建环境、对真实宿主跑通链路、与 iOS 客户端的差异，见 [docs/android.md](docs/android.md)；
+使用完整 Android Studio 工作流（macOS 一键环境初始化、共享运行配置与 Sync 说明），见 [docs/android-studio.md](docs/android-studio.md)。
 
 ## 构建
 
