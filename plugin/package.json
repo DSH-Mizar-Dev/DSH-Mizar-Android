@@ -82,11 +82,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ShirazuNagisa/DSH-Mizar.git"
+    "url": "git+https://github.com/DSH-Mizar-Dev/DSH-Mizar.git"
   },
-  "homepage": "https://github.com/ShirazuNagisa/DSH-Mizar#readme",
+  "homepage": "https://github.com/DSH-Mizar-Dev/DSH-Mizar#readme",
   "bugs": {
-    "url": "https://github.com/ShirazuNagisa/DSH-Mizar/issues"
+    "url": "https://github.com/DSH-Mizar-Dev/DSH-Mizar/issues"
   },
   "keywords": [
     "dsh",

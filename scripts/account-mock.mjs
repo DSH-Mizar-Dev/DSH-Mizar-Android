@@ -432,7 +432,7 @@ const ANNOUNCEMENTS = [
     body: 'Every change in this build, in one page.',
     symbol: 'sparkles',
     tone: 'notice',
-    button: { label: 'Open the release page', target: 'https://github.com/ShirazuNagisa/DSH-Mizar/releases' },
+    button: { label: 'Open the release page', target: 'https://github.com/DSH-Mizar-Dev/DSH-Mizar/releases' },
     createdAt: Date.now() - 7_200_000,
     expiresAt: null,
     active: true,

@@ -567,4 +567,4 @@ internal fun AboutSettingsPage(
     }
 }
 
-private const val SOURCE_URL = "https://github.com/ShirazuNagisa/DSH-Mizar"
+private const val SOURCE_URL = "https://github.com/DSH-Mizar-Dev/DSH-Mizar"

@@ -10,7 +10,7 @@
 # One-time setup, on npmjs.com (with the security key):
 #   package dsh-mizar -> Settings -> Publishing access -> Trusted publisher
 #   -> GitHub Actions
-#     Organization or user: ShirazuNagisa
+#     Organization or user: DSH-Mizar-Dev
 #     Repository:           DSH-Mizar
 #     Workflow filename:    publish.yml
 #     Environment name:     (leave empty)

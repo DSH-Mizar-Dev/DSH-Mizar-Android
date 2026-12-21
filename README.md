@@ -31,9 +31,9 @@ DSH-Mizar 的 Android 客户端：在手机上查看 DSH agent 的会话、读�
 ./gradlew :mizarkit:hostCheck "-Pbase=http://<host>:19390" "-Pcode=<CODE>"
 ```
 
-协议本身由主机插件实现，见 [DSH-Mizar](https://github.com/ShirazuNagisa/DSH-Mizar)；
-中继见 [DSH-Mizar-Relay](https://github.com/ShirazuNagisa/DSH-Mizar-Relay)；iOS 客户端见
-[DSH-Mizar-iOS](https://github.com/ShirazuNagisa/DSH-Mizar-iOS)。
+协议本身由主机插件实现，见 [DSH-Mizar](https://github.com/DSH-Mizar-Dev/DSH-Mizar)；
+中继见 [DSH-Mizar-Relay](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay)；iOS 客户端见
+[DSH-Mizar-iOS](https://github.com/DSH-Mizar-Dev/DSH-Mizar-iOS)。
 
 ## 许可
 

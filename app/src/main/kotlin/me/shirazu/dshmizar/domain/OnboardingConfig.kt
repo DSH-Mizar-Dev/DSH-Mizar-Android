@@ -46,7 +46,7 @@ object OnboardingVersion {
     const val REQUIRED = "0.11.0"
 
     /** The desktop application's release page, where both platforms start. */
-    const val DESKTOP_RELEASE_URL = "https://github.com/ShirazuNagisa/AGI-Mizar/releases"
+    const val DESKTOP_RELEASE_URL = "https://github.com/DSH-Mizar-Dev/AGI-Mizar/releases"
 
     /** The project's page, for the community shelf and the welcome's fine print. */
     const val PROJECT_URL = "https://dsh-mizar.shirazu-nagisa.com"

@@ -7,7 +7,7 @@
 | | |
 |---|---|
 | **DSH-Mizar-iOS** | 手机 App（iOS / iPadOS） |
-| [**DSH-Mizar-Android**](https://github.com/ShirazuNagisa/DSH-Mizar-Android) | 手机 App（Android） |
+| [**DSH-Mizar-Android**](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Android) | 手机 App（Android） |
 | **DSH-Mizar-Relay** | 中继服务器，让手机从任何网络连上你的电脑 |
 
 ## 一、装插件
@@ -47,7 +47,7 @@ dsh plugin --profile desktop add dsh-mizar@0.8.4    # 锁定某个版本
 
 ```sh
 # 尝鲜:装 main 上还没发版的提交
-dsh plugin --profile desktop add ShirazuNagisa/DSH-Mizar
+dsh plugin --profile desktop add DSH-Mizar-Dev/DSH-Mizar
 
 # 离线 / 内网:在有网的机器上 npm pack,再把 .tgz 传过去
 npm pack dsh-mizar
@@ -216,7 +216,7 @@ App 被挂起时它自己没机会收尾。所以 App 会把这次活动的推�
 
 推送要 Apple 的签名密钥，密钥只能放在服务器上（放在插件里就等于公开）。**用官方中继
 什么都不用做**；自建中继需要配 `apns`，见
-[Relay 仓库的部署文档第 10 节](https://github.com/ShirazuNagisa/DSH-Mizar-Relay/blob/main/docs/deployment.md#10-push-notifications)。
+[Relay 仓库的部署文档第 10 节](https://github.com/DSH-Mizar-Dev/DSH-Mizar-Relay/blob/main/docs/deployment.md#10-push-notifications)。
 
 ## 四·五、发布(维护者)
 
