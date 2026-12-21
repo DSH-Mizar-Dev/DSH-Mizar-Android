@@ -4,7 +4,8 @@ name: android-pr
 # must be provable without any of the material that could sign or ship a build.
 # The release pipeline lives in release.yml and is the only thing that touches a tag.
 #
-# Two checks, and both run on a pull request:
+# Two checks. `verify` runs on every pull request and on pushes to main, so
+# merges are checked on the branch that ships; both also run per PR:
 #
 #   verify          JVM suite, lint and the debug build -- the cheap layer.
 #   instrumentation A booted API 36 emulator. By default it runs the *subset* that
@@ -21,6 +22,16 @@ name: android-pr
 # change nobody looked at; the full suite is for the PR that touched the corners
 # the subset does not reach.
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/**'
+      - 'mizarkit/**'
+      - 'mizarkit-android-api/**'
+      - 'protocol/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - '.github/workflows/android-pr.yml'
   pull_request:
     paths:
       - 'app/**'
@@ -258,4 +269,3 @@ jobs:
           name: android-instrumentation-reports
           if-no-files-found: ignore
           path: app/build/outputs/androidTest-artifacts/**
-
