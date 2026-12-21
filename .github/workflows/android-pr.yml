@@ -71,6 +71,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Cache Gradle user home
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.gradle-home
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       # Named packages, never the action's default: that default is
       # `tools platform-tools`, and Google removed the legacy `tools` package.
       # Pinned to the same platform and build-tools the app declares, so CI cannot
@@ -114,9 +121,22 @@ jobs:
         env:
           GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-home
         run: |
-          ./gradlew --no-daemon --console=plain \
-            :mizarkit-android-api:androidApiCheck \
-            :mizarkit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+          # Maven Central rate-limits shared runner egress IPs with 429s while
+          # Gradle is resolving the buildscript classpath (seen on the first
+          # main push, 2026-12-21). Retry the whole build a couple of times;
+          # the dependency cache makes the retry cheaper than the first try.
+          for attempt in 1 2 3; do
+            if ./gradlew --no-daemon --console=plain \
+              :mizarkit-android-api:androidApiCheck \
+              :mizarkit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Gradle attempt ${attempt} failed; retrying in $((attempt * 15))s" >&2
+              sleep $((attempt * 15))
+            fi
+          done
+          exit 1
 
       # 16 KB page-size devices cannot map 4 KB-aligned native libraries. Both
       # halves of what the APK controls are checkable without such a device.
@@ -170,6 +190,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache Gradle user home
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.gradle-home
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
 
       - uses: android-actions/setup-android@v3
         with:
