@@ -112,8 +112,8 @@ jobs:
         run: |
           count=$(find app/src/androidTest/assets/snapshots -name '*.png' | wc -l)
           echo "visual goldens: $count"
-          if [ "$count" -lt 9 ]; then
-            echo "expected at least 12 golden PNGs in app/src/androidTest/assets/snapshots" >&2
+          if [ "$count" -lt 16 ]; then
+            echo "expected at least 16 golden PNGs in app/src/androidTest/assets/snapshots" >&2
             exit 1
           fi
 
@@ -128,7 +128,7 @@ jobs:
           for attempt in 1 2 3; do
             if ./gradlew --no-daemon --console=plain \
               :mizarkit-android-api:androidApiCheck \
-              :mizarkit:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug; then
+              :mizarkit:test :app:testDebugUnitTest :localagent:test :app:assembleDebug :app:lintDebug; then
               exit 0
             fi
             if [ "$attempt" -lt 3 ]; then

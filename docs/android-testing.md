@@ -18,7 +18,7 @@ and never signs in against a real service, so it needs no pairing and no network
 |---|---|---|---|
 | Protocol | `:mizarkit:test` | frames, pairing, projection, the log buffer | ~10 s |
 | App logic | `:app:testDebugUnitTest` | pure app-side code (the Markdown reveal) | ~20 s |
-| UI | `:app:connectedDebugAndroidTest` | Compose behaviour and the visual goldens, only on a device | ~30-80 s for the twelve goldens, 170-340 s for the whole suite (API 36, 2026-11-13; the wide end is a just-rebooted emulator), plus the emulator boot |
+| UI | `:app:connectedDebugAndroidTest` | Compose behaviour and the visual goldens, only on a device | ~30-80 s for the sixteen goldens, 170-340 s for the whole suite (API 36, 2026-12-28; the wide end is a just-rebooted emulator), plus the emulator boot |
 | Mock host | `test/mock-host/mock-host.mjs` | a drivable Mizar v1 host for the streaming/lightbox surfaces | manual, seconds |
 | Live host | `:mizarkit:hostCheck` | the client against a real plugin listener | manual |
 
