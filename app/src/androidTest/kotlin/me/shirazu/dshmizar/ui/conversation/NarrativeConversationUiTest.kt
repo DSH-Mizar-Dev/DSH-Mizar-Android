@@ -477,9 +477,15 @@ class NarrativeConversationUiTest {
         rule.onNodeWithText("已定位到", substring = true).assertIsDisplayed()
         rule.onNodeWithTag("narrative.process.turn-1-seg-0").performClick()
         rule.onNodeWithTag("narrative.drawer.turn-1-seg-0").assertExists()
-        rule.onNodeWithTag("narrative.action.act-read-1").assertExists()
+        // The two trivial PairingUri.kt actions coalesce into one deterministic group;
+        // the server-built group and the remote row remain as their own rows.
+        rule.onNodeWithTag("narrative.action.group:act-read-1+act-edit-1").assertExists()
         rule.onNodeWithTag("narrative.action.group-read-1").assertExists()
         rule.onNodeWithTag("narrative.action.act-remote-1").assertExists()
+        rule.onAllNodesWithTag("narrative.action.group-read-1-child-1").assertCountEquals(0)
+        rule.onNodeWithTag("narrative.action.group-read-1").performClick()
+        rule.onNodeWithTag("narrative.action.group-read-1-child-1").assertExists()
+        rule.onNodeWithTag("narrative.action.group-read-1-child-2").assertExists()
     }
 
     @Test

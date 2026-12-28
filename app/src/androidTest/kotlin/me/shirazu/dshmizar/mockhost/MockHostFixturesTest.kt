@@ -433,7 +433,7 @@ class MockHostFixturesTest {
         assertEquals(NarrativeActionKind.READ, read.kind)
         assertEquals(NarrativeActionStatus.DONE, read.status)
         assertEquals("PairingUri.kt", read.target)
-        assertEquals("PairingUri.kt", read.fileExt)
+        assertEquals("kt", read.fileExt)
         assertEquals("L18-64", read.lineRange)
         assertEquals("/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt", read.filePath)
 

@@ -31,7 +31,7 @@ class WideSidePlaneTest {
         ApplicationProvider.getApplicationContext<Context>().getString(id)
 
     @Test
-    fun thePlaneOffersTurnsSubagentsAndSessionInfo() {
+    fun thePlaneOffersTurnsFilesAndSessionInfo() {
         var titlesAsked = false
         val state = mutableStateOf(UiState(selectedSessionId = "parent"))
         rule.setContent {
@@ -49,7 +49,7 @@ class WideSidePlaneTest {
         // these assert that each switcher segment exists rather than that the string
         // is unique on screen.
         rule.onAllNodesWithText(text(R.string.side_page_turns)).onFirst().assertExists()
-        rule.onAllNodesWithText(text(R.string.side_page_subagents)).onFirst().assertExists()
+        rule.onAllNodesWithText(text(R.string.side_page_files)).onFirst().assertExists()
         rule.onAllNodesWithText(text(R.string.side_page_session_info)).onFirst().assertExists()
 
         rule.onAllNodesWithText(text(R.string.side_page_session_info)).onFirst().performClick()
@@ -64,7 +64,7 @@ class WideSidePlaneTest {
         }
         rule.onAllNodesWithText(text(R.string.session_info_no_session)).onFirst().assertExists()
 
-        rule.onAllNodesWithText(text(R.string.side_page_subagents)).onFirst().performClick()
-        rule.onNodeWithText(text(R.string.subagents_empty)).assertExists()
+        rule.onAllNodesWithText(text(R.string.side_page_files)).onFirst().performClick()
+        rule.onNodeWithText(text(R.string.session_files_empty_all)).assertExists()
     }
 }
