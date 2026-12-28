@@ -14,11 +14,27 @@ import kotlinx.serialization.json.put
 import me.shirazu.mizar.kit.Conversation
 import me.shirazu.mizar.kit.ConversationItem
 import me.shirazu.mizar.kit.HelloResponse
+import me.shirazu.mizar.kit.HostInfo
 import me.shirazu.mizar.kit.ModelCatalog
+import me.shirazu.mizar.kit.NarrativeActionKind
+import me.shirazu.mizar.kit.NarrativeActionStatus
+import me.shirazu.mizar.kit.NarrativeAnswerEvent
+import me.shirazu.mizar.kit.NarrativeEvent
+import me.shirazu.mizar.kit.NarrativePhase
+import me.shirazu.mizar.kit.NarrativeReducer
+import me.shirazu.mizar.kit.NarrativeState
+import me.shirazu.mizar.kit.NarrativeThinking
 import me.shirazu.mizar.kit.PairResponse
 import me.shirazu.mizar.kit.PendingInteractions
+import me.shirazu.mizar.kit.SessionBackgroundTaskStatus
+import me.shirazu.mizar.kit.SessionBackgroundTasksFrame
+import me.shirazu.mizar.kit.SessionGoalPlanFrame
+import me.shirazu.mizar.kit.SessionGoalPhase
 import me.shirazu.mizar.kit.SessionListResult
 import me.shirazu.mizar.kit.SessionMessagesResult
+import me.shirazu.mizar.kit.SessionNarrativeSnapshot
+import me.shirazu.mizar.kit.SessionPlanStepStatus
+import me.shirazu.mizar.kit.SessionRecord
 import me.shirazu.mizar.kit.SessionState
 import me.shirazu.mizar.kit.SessionStatsFrame
 import me.shirazu.mizar.kit.SessionStreamResult
@@ -30,7 +46,9 @@ import me.shirazu.mizar.kit.UsageOverview
 import me.shirazu.mizar.kit.WIRE_JSON
 import me.shirazu.mizar.kit.PermissionCatalog
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,11 +83,15 @@ class MockHostFixturesTest {
 
     private val assets = InstrumentationRegistry.getInstrumentation().context.assets
 
-    private fun assetText(path: String): String = assets.open(path).use { it.readBytes().toString(Charsets.UTF_8) }
+    private fun assetText(path: String): String =
+        assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
 
     private fun fixtures(): JsonObject = WIRE_JSON.parseToJsonElement(assetText("mock-host/fixtures.json")) as JsonObject
 
     private fun frames(): JsonObject = WIRE_JSON.parseToJsonElement(assetText("mock-host/frames.json")) as JsonObject
+
+    private fun narrativeRoot(): JsonObject =
+        WIRE_JSON.parseToJsonElement(assetText("mock-host/narrative-fixtures.json")) as JsonObject
 
     /**
      * Resolve the `@now` placeholders the fixtures use for relative timestamps.
@@ -319,5 +341,418 @@ class MockHostFixturesTest {
         // first byte is the magic; a wrong envelope is the failure this test exists for.
         assertEquals("mock-session-1".toByteArray(Charsets.UTF_8).size, bytes[0].toInt())
         assertEquals(StateFrame.MAGIC, bytes[1 + bytes[0]].toInt() and 0xFF)
+    }
+
+    // ── narrative.v1 + delegation.portal.v1 fixtures ─────────────────────────
+
+    @Test
+    fun theNarrativeFixtureAdvertisesSixEnginesAndCapabilities() {
+        val root = narrativeRoot()
+        val host = root.getValue("host").jsonObject
+        val info = WIRE_JSON.decodeFromJsonElement(
+            HostInfo.serializer(),
+            buildJsonObject {
+                put("hostId", "mock-host-1")
+                put("hostName", "Mock Studio")
+                put("home", "/Users/operator")
+                put("protocolVersion", 1)
+                put("engines", host.getValue("engines"))
+                put("plugin", host.getValue("plugin"))
+            },
+        )
+        assertEquals(
+            listOf("dsh", "claude", "codex", "opencode", "grok", "antigravity"),
+            info.engines.orEmpty().map { it.id },
+        )
+        assertTrue(info.engines.orEmpty().all { it.connected && it.label.isNotBlank() })
+        assertEquals("dsh-mizar", info.plugin?.id)
+        assertTrue(info.supportsNarrative)
+        assertTrue(info.supportsDelegationPortal)
+        assertTrue(info.supports("agent.skills.v1"))
+        assertTrue(info.supports("workspace.git.v1"))
+
+        val hello = WIRE_JSON.decodeFromJsonElement(
+            HelloResponse.serializer(),
+            buildJsonObject {
+                put("hostId", "mock-host-1")
+                put("hostName", "Mock Studio")
+                put("protocolVersion", 1)
+                put("pairingOpen", true)
+                put("paired", false)
+                put("engines", host.getValue("engines"))
+            },
+        )
+        assertEquals(6, hello.engines?.size)
+
+        // The session rows are engine-prefixed and include one delegated child;
+        // unknown newer fields such as engine/source/provenance must not break the
+        // production SessionRow decoder.
+        val sessions = WIRE_JSON.decodeFromJsonElement(
+            SessionListResult.serializer(),
+            buildJsonObject { put("items", root.getValue("sessions")) },
+        )
+        assertEquals(7, sessions.items.size)
+        for (engine in listOf("dsh", "claude", "codex", "opencode", "grok", "antigravity")) {
+            assertTrue(
+                "session.list must carry an engine-prefixed row for $engine",
+                sessions.items.any { it.sessionId.startsWith("$engine:") },
+            )
+        }
+        val child = sessions.items.single { it.sessionId == "claude:mock-child-1" }
+        assertEquals("dsh:mock-narrative-1", child.parentSessionId)
+    }
+
+    @Test
+    fun theNarrativeSnapshotDecodesSegmentsGroupsFailuresRejectionsAndRemoteDelegation() {
+        val snapshot = WIRE_JSON.decodeFromJsonElement(
+            SessionNarrativeSnapshot.serializer(),
+            narrativeRoot().getValue("snapshot"),
+        )
+        assertEquals("dsh:mock-narrative-1", snapshot.sessionId)
+        assertEquals(4, snapshot.revision)
+        assertNull(snapshot.activeAnswer)
+        assertNull(snapshot.provenance)
+
+        val segment = snapshot.segments.single()
+        assertEquals("turn-1-seg-0", segment.segmentId)
+        assertEquals(1, segment.turn)
+        assertEquals(1_798_025_100_803_000_001L, segment.anchorSeq)
+        assertEquals(NarrativePhase.COMPLETED, segment.phase)
+        assertFalse(segment.isLive)
+        assertEquals("已定位配对码大小写未归一化的问题", segment.focus)
+        assertEquals("已修复 `PairingUri.parse` 的大小写归一化并补充回归测试", segment.summary)
+        assertEquals(1_798_024_980_000L, segment.startedAt)
+        assertEquals(1_798_025_040_000L, segment.endedAt)
+        assertEquals(NarrativeThinking(active = false, startedAt = 1_798_024_980_100L, elapsedMs = 4_200L), segment.thinking)
+
+        assertEquals(
+            listOf("act-read-1", "group-read-1", "act-edit-1", "act-rejected-1", "act-remote-1"),
+            segment.items.map { it.id },
+        )
+        val read = segment.items[0]
+        assertEquals(NarrativeActionKind.READ, read.kind)
+        assertEquals(NarrativeActionStatus.DONE, read.status)
+        assertEquals("PairingUri.kt", read.target)
+        assertEquals("PairingUri.kt", read.fileExt)
+        assertEquals("L18-64", read.lineRange)
+        assertEquals("/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt", read.filePath)
+
+        val group = segment.items[1]
+        assertEquals(NarrativeActionKind.GROUP, group.kind)
+        assertEquals(NarrativeActionStatus.DONE, group.status)
+        assertEquals(2, group.children.size)
+        assertEquals(NarrativeActionKind.SEARCH, group.children[0].kind)
+        assertEquals(NarrativeActionStatus.DONE, group.children[0].status)
+        assertEquals(NarrativeActionKind.READ, group.children[1].kind)
+        assertEquals(NarrativeActionStatus.FAILED, group.children[1].status)
+        assertEquals("读取旧版 PairingCode.kt 未通过", group.children[1].pastText)
+
+        val edit = segment.items[2]
+        assertEquals(NarrativeActionKind.EDIT, edit.kind)
+        assertEquals(12, edit.addedLines)
+        assertEquals(4, edit.deletedLines)
+
+        val rejected = segment.items[3]
+        assertEquals(NarrativeActionKind.COMMAND, rejected.kind)
+        assertEquals(NarrativeActionStatus.REJECTED, rejected.status)
+        assertEquals("已拒绝推送修复分支", rejected.pastText)
+
+        val remote = segment.items[4]
+        assertEquals(NarrativeActionKind.REMOTE, remote.kind)
+        assertEquals(NarrativeActionStatus.DONE, remote.status)
+        assertTrue(remote.longRunning)
+        val target = remote.delegation ?: error("remote item must carry delegation target")
+        assertEquals("del_mock_1", target.delegationId)
+        assertEquals("wan", target.route)
+        assertEquals("host-win-1", target.targetHostId)
+        assertEquals("Windows PC", target.targetHostName)
+        assertEquals("claude", target.targetEngine)
+        assertEquals("claude:mock-child-1", target.targetSessionId)
+        assertFalse(target.archived)
+
+        val state = NarrativeReducer.reduce(
+            NarrativeState(sessionId = snapshot.sessionId),
+            NarrativeEvent.Snapshot(snapshot),
+        )
+        assertEquals(4, state.revision)
+        assertEquals(listOf("turn-1-seg-0"), state.segments.map { it.segmentId })
+        assertTrue(state.answers.isEmpty())
+    }
+
+    @Test
+    fun theNarrativeTimelineReplaysIntoTheSettledTurnAndAnswer() {
+        val root = narrativeRoot()
+        val snapshot = WIRE_JSON.decodeFromJsonElement(
+            SessionNarrativeSnapshot.serializer(),
+            root.getValue("snapshot"),
+        )
+        var state = NarrativeReducer.reduce(
+            NarrativeState(sessionId = snapshot.sessionId),
+            NarrativeEvent.Snapshot(snapshot),
+        )
+        var updates = 0
+        var answers = 0
+        var otherEvents = 0
+        val answerTexts = mutableListOf<String>()
+        var lastAnswer: NarrativeAnswerEvent? = null
+
+        for (element in root.getValue("timeline").jsonArray) {
+            val step = element.jsonObject
+            when (val type = step.getValue("type").jsonPrimitive.content) {
+                "narrative" -> {
+                    val data = buildJsonObject {
+                        put("sessionId", step.getValue("sessionId"))
+                        put("revision", step.getValue("revision"))
+                        put("segment", step.getValue("segment"))
+                        step["provenance"]?.let { put("provenance", it) }
+                    }
+                    val event = NarrativeReducer.decode("narrative.update", data)
+                        ?: throw AssertionError("timeline ${step["name"]} must decode as narrative.update")
+                    assertTrue(event is NarrativeEvent.Update)
+                    state = NarrativeReducer.reduce(state, event)
+                    updates += 1
+                }
+
+                "narrative-answer" -> {
+                    val data = buildJsonObject {
+                        put("sessionId", step.getValue("sessionId"))
+                        put("segmentId", step.getValue("segmentId"))
+                        step["turn"]?.let { put("turn", it) }
+                        put("delta", step.getValue("delta"))
+                        put("full", step.getValue("full"))
+                        put("final", step.getValue("final"))
+                    }
+                    val event = NarrativeReducer.decode("narrative.answer", data)
+                        ?: throw AssertionError("timeline ${step["name"]} must decode as narrative.answer")
+                    val answer = (event as NarrativeEvent.Answer).answer
+                    lastAnswer = answer
+                    state = NarrativeReducer.reduce(state, event)
+                    answerTexts += state.answers.getValue(answer.segmentId).text
+                    answers += 1
+                }
+
+                "event" -> otherEvents += 1
+                else -> throw AssertionError("unexpected timeline step type $type")
+            }
+        }
+
+        assertEquals(5, updates)
+        assertEquals(3, answers)
+        assertEquals(2, otherEvents)
+        assertEquals(9, state.revision)
+        assertEquals(setOf("turn-1-seg-0", "turn-2-seg-0"), state.segments.map { it.segmentId }.toSet())
+
+        val turn2 = state.segments.single { it.segmentId == "turn-2-seg-0" }
+        assertEquals(2, turn2.turn)
+        assertEquals(1_798_025_100_803_000_008L, turn2.anchorSeq)
+        assertEquals(NarrativePhase.COMPLETED, turn2.phase)
+        assertEquals("已修复配对码大小写归一化并补充回归测试", turn2.focus)
+        assertEquals("已修复 `PairingUri.parse` 的大小写归一化并补充回归测试", turn2.summary)
+        assertEquals(1_798_025_100_000L, turn2.startedAt)
+        assertEquals(1_798_025_102_500L, turn2.endedAt)
+        assertEquals(
+            listOf("live-act-search-1", "live-group-1", "live-act-rejected-1", "live-act-write-1"),
+            turn2.items.map { it.id },
+        )
+        val group = turn2.items.single { it.id == "live-group-1" }
+        assertEquals(NarrativeActionKind.GROUP, group.kind)
+        assertEquals(NarrativeActionStatus.DONE, group.status)
+        assertEquals(
+            listOf(NarrativeActionStatus.DONE, NarrativeActionStatus.FAILED),
+            group.children.map { it.status },
+        )
+
+        val finalAnswer = lastAnswer ?: error("timeline must carry a narrative.answer")
+        assertTrue(finalAnswer.full)
+        assertTrue(finalAnswer.final)
+        assertEquals(2, finalAnswer.turn)
+        assertEquals("turn-2-seg-0", finalAnswer.segmentId)
+        assertEquals(
+            listOf(
+                "已定位到 ",
+                "已定位到 `PairingUri.parse` 的大小写归一化缺陷，",
+                "已定位到 `PairingUri.parse` 的大小写归一化缺陷，并补充了回归测试。",
+            ),
+            answerTexts,
+        )
+        val answerState = state.answers.getValue("turn-2-seg-0")
+        assertEquals("已定位到 `PairingUri.parse` 的大小写归一化缺陷，并补充了回归测试。", answerState.text)
+        assertTrue(answerState.final)
+        assertEquals(2, answerState.turn)
+    }
+
+    @Test
+    fun theNarrativeMessagesDecodeExact64BitSeqAndProjectTurns() {
+        val messages = WIRE_JSON.decodeFromJsonElement(
+            SessionMessagesResult.serializer(),
+            narrativeRoot().getValue("messages"),
+        )
+        assertEquals("dsh:mock-narrative-1", messages.sessionId)
+        assertEquals(1_798_025_100_803_000_004L, messages.asOfSeq)
+        assertFalse(messages.hasMore)
+        assertEquals(4, messages.records.size)
+        assertEquals(
+            listOf(
+                1_798_025_100_803_000_001L,
+                1_798_025_100_803_000_002L,
+                1_798_025_100_803_000_003L,
+                1_798_025_100_803_000_004L,
+            ),
+            messages.records.map { record ->
+                val seq = SessionRecord(record).seq
+                assertNotNull("the fixture record must carry its exact seq", seq)
+                seq!!
+            },
+        )
+        assertEquals("turn/start", SessionRecord(messages.records.first()).eventName)
+        assertEquals("seq-1798025100803000001", SessionRecord(messages.records.first()).recordId)
+        assertEquals("turn/end", SessionRecord(messages.records.last()).eventName)
+        assertEquals(200_000L, messages.context?.window)
+        assertEquals(27, messages.context?.percent)
+
+        val narratives = messages.narratives
+        assertEquals(1, narratives?.size)
+        val segment = narratives?.single() ?: error("messages must attach narratives[]")
+        assertEquals("turn-1-seg-0", segment.segmentId)
+        assertEquals(1_798_025_100_803_000_001L, segment.anchorSeq)
+        assertEquals(5, segment.items.size)
+
+        val items = Conversation.items(messages)
+        assertEquals(2, items.size)
+        val messagesOnly = items.filterIsInstance<ConversationItem.Message>()
+        val user = messagesOnly.single { it.role == ConversationItem.Role.USER }
+        assertEquals("修复配对码大小写归一化并补充回归测试", user.text)
+        assertEquals("seq-1798025100803000002", user.id)
+        val assistant = messagesOnly.single { it.role == ConversationItem.Role.ASSISTANT }
+        assertEquals("已定位到 `PairingUri.parse` 的大小写归一化缺陷，并补充了回归测试。", assistant.text)
+
+        val turn = Conversation.turns(messages).single()
+        assertEquals(1, turn.turn)
+        assertEquals(1_798_025_100_803_000_001L, turn.startSeq)
+        assertEquals(1_798_025_100_803_000_004L, turn.endSeq)
+        assertEquals("completed", turn.endedReason)
+        assertEquals(1, turn.deliverables.size)
+        assertEquals("docs/report.png", turn.deliverables.single().path)
+    }
+
+    @Test
+    fun theNarrativeBackgroundTasksAndGoalPlanDecode() {
+        val root = narrativeRoot()
+        val tasksFrame = WIRE_JSON.decodeFromJsonElement(
+            SessionBackgroundTasksFrame.serializer(),
+            root.getValue("backgroundTasks"),
+        )
+        assertEquals("dsh:mock-narrative-1", tasksFrame.sessionId)
+        assertEquals(listOf("job-1", "job-2", "job-3"), tasksFrame.tasks.map { it.id })
+        val running = tasksFrame.tasks[0]
+        assertEquals(SessionBackgroundTaskStatus.RUNNING, running.status)
+        assertEquals("shell", running.kind)
+        assertEquals("Run instrumentation tests", running.label)
+        assertEquals(1_798_025_070_000L, running.startedAt)
+        assertNull(running.finishedAt)
+        assertEquals("Connected device API 36", running.detail)
+        assertNull(running.exitCode)
+        val done = tasksFrame.tasks[1]
+        assertEquals(SessionBackgroundTaskStatus.COMPLETED, done.status)
+        assertEquals(1_798_024_940_000L, done.finishedAt)
+        assertEquals(0, done.exitCode)
+        val failed = tasksFrame.tasks[2]
+        assertEquals(SessionBackgroundTaskStatus.FAILED, failed.status)
+        assertEquals(1, failed.exitCode)
+
+        val goalPlan = WIRE_JSON.decodeFromJsonElement(
+            SessionGoalPlanFrame.serializer(),
+            root.getValue("goalPlan"),
+        )
+        assertEquals("dsh:mock-narrative-1", goalPlan.sessionId)
+        val goal = goalPlan.goal ?: error("goalPlan must carry goal")
+        assertEquals("goal-mock-1", goal.id)
+        assertEquals(2, goal.revision)
+        assertEquals("修复配对码大小写归一化并补充回归测试", goal.objective)
+        assertEquals(SessionGoalPhase.ACTIVE, goal.normalizedPhase)
+        assertEquals(1, goal.roundsStarted)
+        assertEquals(3, goal.maxGoalRounds)
+        assertEquals(1_798_024_970_000L, goal.createdAtMillis)
+        assertEquals(1_798_025_040_000L, goal.updatedAtMillis)
+        val plan = goalPlan.plan ?: error("goalPlan must carry plan")
+        assertEquals(3, plan.steps.size)
+        assertEquals(2, plan.completedCount)
+        assertTrue(plan.hasStepInProgress)
+        assertEquals(
+            listOf(
+                SessionPlanStepStatus.COMPLETED,
+                SessionPlanStepStatus.COMPLETED,
+                SessionPlanStepStatus.IN_PROGRESS,
+            ),
+            plan.steps.map { it.normalizedStatus },
+        )
+        assertEquals(
+            listOf("定位大小写归一化缺陷", "补充回归测试", "验证桌面与手机配对"),
+            plan.steps.map { it.content },
+        )
+    }
+
+    @Test
+    fun theDelegatedChildAcceptsDesktopTextActiveAnswerAndProvenance() {
+        val delegated = narrativeRoot().getValue("delegated").jsonObject
+        val snapshot = WIRE_JSON.decodeFromJsonElement(
+            SessionNarrativeSnapshot.serializer(),
+            delegated.getValue("snapshot"),
+        )
+        assertEquals("claude:mock-child-1", snapshot.sessionId)
+        assertEquals(2, snapshot.revision)
+        val segment = snapshot.segments.single()
+        assertEquals("claude-child-seg-0", segment.segmentId)
+        assertEquals(1, segment.turn)
+        assertEquals(1_798_025_100_803_000_006L, segment.anchorSeq)
+        assertEquals(NarrativePhase.RUNNING, segment.phase)
+        assertTrue(segment.isLive)
+        assertEquals(
+            NarrativeThinking(active = true, startedAt = 1_798_025_055_000L, elapsedMs = null),
+            segment.thinking,
+        )
+        assertEquals("child-command-1", segment.items.single().id)
+        assertEquals(NarrativeActionStatus.RUNNING, segment.items.single().status)
+
+        // The desktop snapshot omits sessionId on activeAnswer and spells the body
+        // as `text` without a `full` flag. The client must fill the session and read
+        // it as a replacement, not drop the answer.
+        val active = snapshot.activeAnswer ?: error("delegated snapshot must carry activeAnswer")
+        assertEquals("claude:mock-child-1", active.sessionId)
+        assertEquals("claude-child-seg-0", active.segmentId)
+        assertEquals(1, active.turn)
+        assertEquals("Windows 构建已开始，正在等待测试结果。", active.delta)
+        assertTrue("desktop text-without-full is a full replacement", active.full)
+        assertFalse(active.final)
+
+        val provenance = snapshot.provenance ?: error("delegated snapshot must carry provenance")
+        assertEquals("del_mock_1", provenance.delegationId)
+        assertEquals("wan", provenance.route)
+        assertEquals("mock-host-1", provenance.callerHostId)
+        assertEquals("Mock Studio", provenance.callerHostName)
+        assertEquals("dsh", provenance.callerEngine)
+        assertEquals("dsh:mock-narrative-1", provenance.callerSessionId)
+        assertEquals("修复配对码大小写", provenance.callerTitle)
+        assertEquals("在 Windows 主机上运行构建验证", provenance.promptPreview)
+
+        val state = NarrativeReducer.reduce(
+            NarrativeState(sessionId = snapshot.sessionId),
+            NarrativeEvent.Snapshot(snapshot),
+        )
+        assertEquals(2, state.revision)
+        assertEquals(provenance, state.provenance)
+        val answer = state.answers.getValue("claude-child-seg-0")
+        assertEquals("Windows 构建已开始，正在等待测试结果。", answer.text)
+        assertFalse(answer.final)
+
+        val messages = WIRE_JSON.decodeFromJsonElement(
+            SessionMessagesResult.serializer(),
+            delegated.getValue("messages"),
+        )
+        assertEquals("claude:mock-child-1", messages.sessionId)
+        assertEquals(1_798_025_100_803_000_007L, messages.asOfSeq)
+        assertEquals(1_798_025_100_803_000_006L, SessionRecord(messages.records.single()).seq)
+        assertEquals(provenance, messages.provenance)
+        assertEquals(segment, messages.narratives?.single())
     }
 }
