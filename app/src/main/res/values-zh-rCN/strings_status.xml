@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P1-2：会话顶部状态面、工作区 Git 详情 / Diff 阅读器、后台任务、子代理与 Remote 委派。前缀 status_。 -->
+<resources>
+    <string name="status_collapse">收起</string>
+
+    <!-- 待处理 -->
+    <string name="status_interactions">待处理</string>
+    <string name="status_interactions_spoken">等待处理：%1$d 项审批，%2$d 个提问</string>
+    <string name="status_interactions_title">等待你处理</string>
+    <string name="status_interactions_approvals">%1$d 项审批</string>
+    <string name="status_interactions_questions">%1$d 个提问</string>
+    <string name="status_interactions_empty">没有待处理事项。</string>
+
+    <!-- 目标 -->
+    <string name="status_goal_rounds">第 %1$d 轮，共 %2$d 轮</string>
+
+    <!-- 计划 -->
+    <string name="status_plan_progress">已完成 %1$d / %2$d</string>
+
+    <!-- Git -->
+    <string name="status_git_label">Git</string>
+    <string name="status_git_detached">分离 HEAD</string>
+    <string name="status_git_title">工作区改动</string>
+    <string name="status_git_commit">提交 %1$s</string>
+    <string name="status_git_locked_title">订阅付费账户以跨网查看 Git 详情</string>
+    <string name="status_git_locked_body">文件清单与 Diff 从电脑读取。免费账户在局域网内可以查看；付费账户在任何网络都能查看。</string>
+    <string name="status_git_upgrade">查看方案</string>
+    <string name="status_git_loading">正在读取工作区…</string>
+    <string name="status_git_no_detail">还没有工作区详情。</string>
+    <string name="status_git_empty">没有可显示的仓库改动。</string>
+    <string name="status_git_error">读取工作区失败。</string>
+    <string name="status_git_truncated_list">宿主返回的文件清单已截断。</string>
+    <string name="status_git_binary">二进制</string>
+    <string name="status_git_open_file">查看 %1$s 的 Diff</string>
+    <string name="status_git_diff_loading">正在读取 Diff…</string>
+    <string name="status_git_diff_error">读取该文件的 Diff 失败。</string>
+    <string name="status_git_diff_empty">这个文件没有可显示的改动。</string>
+    <string name="status_git_diff_binary">这是二进制文件，不显示文本差异。</string>
+    <string name="status_git_diff_truncated">宿主导出的 Diff 已截断。</string>
+    <string name="status_git_diff_wrap">自动换行</string>
+    <string name="status_git_diff_nowrap">不自动换行</string>
+    <string name="status_git_diff_back">返回文件清单</string>
+
+    <!-- 后台任务 -->
+    <string name="status_background_tasks">后台</string>
+    <string name="status_background_tasks_title">后台任务</string>
+    <string name="status_background_capsule_running">后台 · %1$d 运行中</string>
+    <string name="status_background_capsule_finished">后台 · %1$d 已完成</string>
+    <string name="status_background_capsule_mixed">后台 · %1$d 运行中，%2$d 已完成</string>
+    <string name="status_background_running">%1$d 运行中</string>
+    <string name="status_background_finished">%1$d 已完成</string>
+    <string name="status_background_status_running">运行中</string>
+    <string name="status_background_status_completed">已完成</string>
+    <string name="status_background_status_failed">失败</string>
+    <string name="status_background_status_killed">已终止</string>
+    <string name="status_background_running_for">运行中 · %1$s</string>
+    <string name="status_background_took">耗时 %1$s</string>
+    <string name="status_background_exit_code">exit %1$d</string>
+    <string name="status_background_exit_code_spoken">退出码 %1$d</string>
+
+    <!-- 子代理 -->
+    <string name="status_subagents_capsule">子代理 · %1$d</string>
+    <string name="status_subagents_capsule_running">子代理 · %1$d（%2$d 运行中）</string>
+    <string name="status_subagents_counts">本机 %1$d · Remote %2$d</string>
+    <string name="status_subagents_running">%1$d 运行中</string>
+    <string name="status_subagents_remote">Remote</string>
+    <string name="status_subagents_open_remote">打开委派会话</string>
+    <string name="status_subagents_archived">已归档</string>
+
+    <!-- Remote 委派 -->
+    <string name="status_remote_title">Remote 委派</string>
+    <string name="status_remote_task">委派任务</string>
+    <string name="status_remote_no_preview">没有任务摘要。</string>
+    <string name="status_remote_caller_host">发起主机</string>
+    <string name="status_remote_engine">引擎</string>
+    <string name="status_remote_session">会话</string>
+    <string name="status_remote_return">返回委派方</string>
+    <string name="status_remote_go">前往委派方</string>
+</resources>

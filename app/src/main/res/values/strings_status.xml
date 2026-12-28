@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P1-2: the session's top status surface, workspace Git detail/diff reader,
+  background tasks, subagents and Remote delegation. Own file so this work does
+  not collide with the shared catalogue; prefix: status_.
+-->
+<resources>
+    <string name="status_collapse">Collapse</string>
+
+    <!-- Interactions -->
+    <string name="status_interactions">Waiting</string>
+    <string name="status_interactions_spoken">%1$d approvals, %2$d questions waiting</string>
+    <string name="status_interactions_title">Waiting for you</string>
+    <string name="status_interactions_approvals">%1$d approvals</string>
+    <string name="status_interactions_questions">%1$d questions</string>
+    <string name="status_interactions_empty">Nothing is waiting.</string>
+
+    <!-- Goal -->
+    <string name="status_goal_rounds">Round %1$d of %2$d</string>
+
+    <!-- Plan -->
+    <string name="status_plan_progress">%1$d of %2$d complete</string>
+
+    <!-- Git -->
+    <string name="status_git_label">Git</string>
+    <string name="status_git_detached">Detached HEAD</string>
+    <string name="status_git_title">Working tree</string>
+    <string name="status_git_commit">Commit %1$s</string>
+    <string name="status_git_locked_title">Subscribe to a paid account to see Git details across networks</string>
+    <string name="status_git_locked_body">The file list and diff are read from the computer. A free account can read them on the local network; a paid account can read them anywhere.</string>
+    <string name="status_git_upgrade">See plans</string>
+    <string name="status_git_loading">Reading the working tree…</string>
+    <string name="status_git_no_detail">No working-tree details yet.</string>
+    <string name="status_git_empty">No repository changes to show.</string>
+    <string name="status_git_error">Could not read the working tree.</string>
+    <string name="status_git_truncated_list">The file list was cut short by the host.</string>
+    <string name="status_git_binary">Binary</string>
+    <string name="status_git_open_file">View diff for %1$s</string>
+    <string name="status_git_diff_loading">Reading the diff…</string>
+    <string name="status_git_diff_error">Could not read this file\'s diff.</string>
+    <string name="status_git_diff_empty">Nothing to show for this file.</string>
+    <string name="status_git_diff_binary">This file is binary; no text diff is shown.</string>
+    <string name="status_git_diff_truncated">This diff was cut short by the host.</string>
+    <string name="status_git_diff_wrap">Wrap lines</string>
+    <string name="status_git_diff_nowrap">Do not wrap lines</string>
+    <string name="status_git_diff_back">Back to file list</string>
+
+    <!-- Background tasks -->
+    <string name="status_background_tasks">Tasks</string>
+    <string name="status_background_tasks_title">Background tasks</string>
+    <string name="status_background_capsule_running">Tasks · %1$d running</string>
+    <string name="status_background_capsule_finished">Tasks · %1$d done</string>
+    <string name="status_background_capsule_mixed">Tasks · %1$d running, %2$d done</string>
+    <string name="status_background_running">%1$d running</string>
+    <string name="status_background_finished">%1$d done</string>
+    <string name="status_background_status_running">Running</string>
+    <string name="status_background_status_completed">Completed</string>
+    <string name="status_background_status_failed">Failed</string>
+    <string name="status_background_status_killed">Stopped</string>
+    <string name="status_background_running_for">Running · %1$s</string>
+    <string name="status_background_took">Took %1$s</string>
+    <string name="status_background_exit_code">exit %1$d</string>
+    <string name="status_background_exit_code_spoken">Exit code %1$d</string>
+
+    <!-- Subagents -->
+    <string name="status_subagents_capsule">Subagents · %1$d</string>
+    <string name="status_subagents_capsule_running">Subagents · %1$d (%2$d running)</string>
+    <string name="status_subagents_counts">%1$d local · %2$d remote</string>
+    <string name="status_subagents_running">%1$d running</string>
+    <string name="status_subagents_remote">Remote</string>
+    <string name="status_subagents_open_remote">Open delegated session</string>
+    <string name="status_subagents_archived">Archived</string>
+
+    <!-- Remote delegation -->
+    <string name="status_remote_title">Remote delegation</string>
+    <string name="status_remote_task">Delegated task</string>
+    <string name="status_remote_no_preview">No task preview was sent.</string>
+    <string name="status_remote_caller_host">Caller host</string>
+    <string name="status_remote_engine">Engine</string>
+    <string name="status_remote_session">Session</string>
+    <string name="status_remote_return">Return to delegator</string>
+    <string name="status_remote_go">Go to delegator</string>
+</resources>
