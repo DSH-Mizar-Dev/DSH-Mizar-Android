@@ -6,6 +6,36 @@
 中继见 [DSH-Mizar-Relay 的 deployment.md](https://github.com/ShirazuNagisa/DSH-Mizar-Relay/blob/main/docs/deployment.md)。
 仓库里的 `plugin/` 只是旧 `dsh-mizar` 插件镜像，供本地开发宿主，不代表生产宿主。
 
+## 2026-12 追平 iOS 1.0.3 与当前桌面宿主（2026-12-28）
+
+- **`narrative.v1`**：hello 声明 `stash.v1` / `narrative.v1` / `delegation.portal.v1` 并携带 `locale`；
+  `NarrativeModels` / `NarrativeReducer` 移植 iOS 全量归约（段、分组、活动簇、thinking、委派血缘、
+  activeAnswer 桌面字段兼容）；`session.narrative`、`narrative.update/answer` 事件、`session.messages.narratives`
+  与 `ConversationCache` 叙事字段已接通；会话页按用户气泡→过程行/抽屉→流式正文→交付物渲染，旧宿主保留
+  二进制状态帧/`ConversationStream` 回退。
+- **精确 64 位 seq**：`Json.kt` 以 Long 精确解析整数；`asOfSeq`、`ConversationItem/Turn` 的 seq、
+  `SessionMessagesCursor.After`、`forkSession atSeq` 全链改 Long；旧缓存超 `2^53` 时一次性整页修复；
+  OpenCode `1_798_025_100_803_000_001` 向量由单测钉住。
+- **六引擎/八入口**：新增 OpenCode、Grok、Antigravity CLI（品牌标记、选择器 8 行、全屏切换加载、
+  单飞票、失败恢复原连接一次、离线目标缓存目录、`host.info`/welcome engine scope 校验）。
+- **LocalKernel**：同步 iOS dist `69,776 B / 79c0d08a…`（含 `narrative.ts`），本地传输透传叙事事件与
+  `session.narrative`，`KernelProtocol` hello 对齐 capabilities/locale；本地 Agent 仍仅前台。
+- **会话文件与预览**：右栏「轮次/文件/信息」；`SessionFilesAggregator` 合并交付物、叙事 edit/write 文件
+  （递归 group、`filePath`）与预览历史；`PreviewHistoryStore` 持久化每会话 50 条、只清足迹不删缓存；
+  预览源码/Markdown 代码块语法高亮（行号/换行）、完整 PDF 按页懒加载窗口（5 页窗口 + 预取）、
+  顶栏 Diff 开关联动统一 Diff 阅读器；Session Info 增加主机/设备/委派来源/复制/缓存命中与 75%/90% 上下文警示。
+- **顶部状态面**：Interactions / Goal / Plan / Git（文件清单 + Unified Diff，付费/局域网/自建解锁，未解锁零请求）/
+  Subagents / BackgroundTasks（`session.backgroundTasks` 终态合并防倒退）/ Remote 委派（默认 Peek、返回箭头、
+  离线缓存/无缓存提示、跨引擎/主机跳转）；4 类会话通知分隔线（压缩/模型/强度）。
+- **偏好与通知**：阅读字号、代码换行、流式开关、过程默认展开、强调色、听写开关/自动发送、滚动收键盘、
+  自动聚焦、抽屉手势；按六引擎静音 + 通知内容关键词过滤；`push.register` 带 `mutedKinds`（`approval/question/turn_end`，
+  空不发送，relay 已支持）。新设置页 Reading & Appearance / Composer & Input。
+- **发送媒体留存**：`SentMediaStore`（`filesDir/sent-media`，索引原子写 + LRU/lease）在宿主接受后归档发送附件；
+  用户气泡清缓存/重启/离线后从本地恢复图片缩略图/全屏查看与文件打开；清文件缓存不删已发送媒体。
+- **测试（本机 macOS AVD 实测）**：JVM 593（mizarkit）+ 565（app）+ 23（localagent debug；release 同跑）；
+  androidTest **87 个用例**（API 36 与 API 35 各 87/87 通过，含 12 张视觉 golden，`settings.png` 已按新设置目录重录并审图）；
+  localagent instrumentation **5 个用例** API 36 通过；`androidApiCheck` 与 16 KB 静态检查通过。
+
 ## 2026-11 追赶 iOS 的增量（0.11 线）
 
 客户端在这轮里对齐了 AGI Mizar 宿主与 iOS 0.9.9 的能力，新增：
@@ -34,9 +64,9 @@
 - **Markdown**：块级结构（标题/列表/引用/围栏代码/**表格**/分隔线/独立图片行）在 App 侧切块渲染，
   表格按 `|---|` 分隔行的对齐方式布局；`[label](https://…)` 现在**可点**——`mizarkit.Markdown` 的
   `MarkdownSpan` 携带 `url`，UI 用 Compose `LinkAnnotation.Url` 打开浏览器（相对路径只保留样式、不做假点击）。
-- **测试**：JVM 463（mizarkit）+ 293（app）+ 10（localagent）；androidTest **63 个用例**，含
+- **测试（2026-11 时点）**：JVM 463（mizarkit）+ 293（app）+ 10（localagent）；androidTest **63 个用例**，含
   **12 张视觉基线**（API 36 / API 35 各 12/12）、mock 宿主（`test/mock-host/`）与关键流程；
-  `androidApiCheck` 用 android-26 守门；CI 另有 16KB 页大小校验。
+  `androidApiCheck` 用 android-26 守门；CI 另有 16KB 页大小校验。当前数字见上方 2026-12 节。
 
 ## 目录
 
