@@ -20,6 +20,13 @@ data class StagedAttachment(
     val name: String,
     val kind: String,
     val mediaType: String?,
+    /** Normalized image dimensions, when known. */
+    val pixelWidth: Int? = null,
+    val pixelHeight: Int? = null,
+    /** Optional separate display image, when a caller derived one. */
+    val displayFile: File? = null,
+    /** Optional preview thumbnail, when a caller derived one. */
+    val thumbnailFile: File? = null,
 )
 
 /**
@@ -45,6 +52,8 @@ suspend fun stageAttachment(context: Context, uri: Uri, image: Boolean): StagedA
             target = File(directory, UUID.randomUUID().toString())
             if (image) {
                 val bitmap = decodeBounded(resolver, uri) ?: return@withContext null
+                val pixelWidth = bitmap.width
+                val pixelHeight = bitmap.height
                 FileOutputStream(target).use { output ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 86, output)
                 }
@@ -54,6 +63,8 @@ suspend fun stageAttachment(context: Context, uri: Uri, image: Boolean): StagedA
                     name = display.substringBeforeLast('.').ifBlank { "photo" } + ".jpg",
                     kind = "image",
                     mediaType = "image/jpeg",
+                    pixelWidth = pixelWidth,
+                    pixelHeight = pixelHeight,
                 )
             } else {
                 resolver.openInputStream(uri)?.use { input ->
