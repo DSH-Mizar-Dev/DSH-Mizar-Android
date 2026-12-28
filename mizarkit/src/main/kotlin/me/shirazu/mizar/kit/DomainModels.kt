@@ -82,6 +82,10 @@ data class HostInfo(
     val supportsDelegationPortal: Boolean
         get() = supports(PLUGIN_CAPABILITY_DELEGATION_PORTAL)
 
+    /** Whether the host answers the detailed Git file list and per-file diff RPCs. */
+    val supportsWorkspaceGitDetail: Boolean
+        get() = supports(PLUGIN_CAPABILITY_WORKSPACE_GIT_DETAIL)
+
     companion object {
         /** The wallet card is available only on a DSH-scoped host that advertises it. */
         const val PLUGIN_CAPABILITY_DEEPSEEK_BALANCE: String = "deepseek.balance.v1"
@@ -91,6 +95,9 @@ data class HostInfo(
 
         /** The composer's working-tree capsule. */
         const val PLUGIN_CAPABILITY_WORKSPACE_GIT: String = "workspace.git.v1"
+
+        /** Per-file working-tree list and unified diff (`session.workspaceGitDetail`/`Diff`). */
+        const val PLUGIN_CAPABILITY_WORKSPACE_GIT_DETAIL: String = "workspace.gitDetail.v1"
 
         /** Structured process stream (`session.narrative`, `narrative.update/answer`). */
         const val PLUGIN_CAPABILITY_NARRATIVE: String = "narrative.v1"

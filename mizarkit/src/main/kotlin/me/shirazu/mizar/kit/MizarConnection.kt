@@ -491,6 +491,44 @@ class MizarConnection(
         )
 
     /**
+     * `session.backgroundTasks` — the session's background tasks.
+     *
+     * @returns the task frame, or `null` when the host predates the method.
+     */
+    suspend fun backgroundTasks(sessionId: String): SessionBackgroundTasksFrame? =
+        optionalCall(
+            "session.backgroundTasks",
+            buildJsonObject { put("sessionId", sessionId) },
+        )
+
+    /**
+     * `session.workspaceGitDetail` — the working tree's branch and changed files.
+     *
+     * @returns the detail answer, or `null` when the host predates the method.
+     *   Callers gate the request on [workspaceGitDetailUnlocked] before calling.
+     */
+    suspend fun workspaceGitDetail(sessionId: String): SessionWorkspaceGitDetailResult? =
+        optionalCall(
+            "session.workspaceGitDetail",
+            buildJsonObject { put("sessionId", sessionId) },
+        )
+
+    /**
+     * `session.workspaceGitDiff` — one changed file's unified patch.
+     *
+     * @returns the diff answer, or `null` when the host predates the method.
+     *   Callers gate the request on [workspaceGitDetailUnlocked] before calling.
+     */
+    suspend fun workspaceGitDiff(sessionId: String, path: String): SessionWorkspaceGitDiffResult? =
+        optionalCall(
+            "session.workspaceGitDiff",
+            buildJsonObject {
+                put("sessionId", sessionId)
+                put("path", path)
+            },
+        )
+
+    /**
      * `skill.catalog` — skills new or changed since the phone's last scan.
      *
      * @returns the delta, or `null` when the host predates the method.
