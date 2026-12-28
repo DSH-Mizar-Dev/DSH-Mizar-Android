@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  阅读、输入与通知细项偏好的中文文案。独立于公共 strings.xml，键统一以 prefs_ 开头。
+-->
+<resources>
+
+    <string name="prefs_topic_reading">阅读与外观</string>
+    <string name="prefs_topic_reading_summary">正文与代码字号、代码换行、过程抽屉与主题强调色。</string>
+    <string name="prefs_topic_composer">输入与操作</string>
+    <string name="prefs_topic_composer_summary">听写、滚动收起键盘、输入框聚焦与抽屉手势。</string>
+
+    <string name="prefs_reading_scale">阅读字号</string>
+    <string name="prefs_reading_scale_standard">标准</string>
+    <string name="prefs_reading_scale_large">大</string>
+    <string name="prefs_reading_scale_extra_large">特大</string>
+    <string name="prefs_wrap_code_blocks">代码块自动换行</string>
+    <string name="prefs_typewriter_streaming">打字机流式显示</string>
+    <string name="prefs_typewriter_streaming_note">关闭后实时正文会整体显示。慢速打字机诊断仅在流式显示开启时生效，关闭流式显示会同时清除它。</string>
+    <string name="prefs_expand_thinking">默认展开过程详情</string>
+    <string name="prefs_accent_tint">主题强调色</string>
+    <string name="prefs_accent_mizar">默认</string>
+    <string name="prefs_accent_indigo">靛蓝</string>
+    <string name="prefs_accent_emerald">翡翠</string>
+    <string name="prefs_accent_coral">珊瑚</string>
+    <string name="prefs_accent_graphite">石墨</string>
+    <string name="prefs_accent_note">使用 Android Material 强调色板；默认保持现有控制台青色。</string>
+    <string name="prefs_reading_note">阅读字号、代码换行与过程默认展开作用于这台手机上的会话正文。</string>
+
+    <string name="prefs_hold_to_dictate">按住输入框听写</string>
+    <string name="prefs_dictation_auto_send">听写完成后自动发送</string>
+    <string name="prefs_scroll_dismiss_keyboard">滚动会话时收起键盘</string>
+    <string name="prefs_auto_focus_composer">打开会话时自动聚焦输入框</string>
+    <string name="prefs_swipe_open_drawers">滑动打开抽屉</string>
+    <string name="prefs_composer_note">这些输入开关在这台手机上生效，由会话页面读取。</string>
+
+    <string name="prefs_notify_engine_section">按引擎静音</string>
+    <string name="prefs_notify_engine_note">关闭某个引擎后，这台手机会拦截它的全部通知，同时通知已配对的宿主在推送登记时静默当前引擎。</string>
+    <string name="prefs_notify_filter_section">通知内容过滤</string>
+    <string name="prefs_notify_filter_allow_all">允许全部</string>
+    <string name="prefs_notify_filter_muted_keywords">按关键词过滤</string>
+    <string name="prefs_notify_keyword_input">添加关键词</string>
+    <string name="prefs_notify_keyword_add">添加</string>
+    <string name="prefs_notify_keyword_remove">移除</string>
+    <string name="prefs_notify_keywords_empty">还没有静默关键词。</string>
+    <string name="prefs_notify_filter_note">通知标题或正文包含任意一个关键词时，本机不会展示这条通知。匹配忽略大小写与首尾空白，中文同样适用。</string>
+    <string name="prefs_notify_filter_allow_note">允许所有通知内容；仅受通知种类与按引擎开关约束。</string>
+    <string name="prefs_notify_boundary_note">四类通知开关与按引擎静音会随推送登记发给宿主（approval、question、turn_end），让宿主在后台跳过对应通知。按引擎静音与关键词过滤也会在本机展示通知前生效；推送登记变更前宿主已经发出的后台通知只能由宿主侧阻止。</string>
+
+</resources>

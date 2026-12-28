@@ -37,6 +37,7 @@ import androidx.core.content.FileProvider
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.Corner
+import me.shirazu.dshmizar.ui.design.SegmentedControl
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import java.io.File
 
@@ -64,9 +65,10 @@ internal fun SettingToggle(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.md)
@@ -84,6 +86,34 @@ internal fun SettingToggle(
             modifier = Modifier.weight(1f),
         )
         Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+    }
+}
+
+/** A labelled segmented choice inside a settings page. */
+@Composable
+internal fun SettingSegmented(
+    label: String,
+    options: List<String>,
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 3.dp),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(bottom = 4.dp),
+        )
+        SegmentedControl(
+            options = options,
+            selected = selected,
+            onSelect = onSelect,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

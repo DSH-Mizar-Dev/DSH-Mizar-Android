@@ -2,10 +2,13 @@ package me.shirazu.dshmizar.push
 
 import android.content.Context
 import com.google.firebase.messaging.RemoteMessage
+import me.shirazu.dshmizar.domain.Preferences
+import me.shirazu.dshmizar.domain.appPreferences
 import me.shirazu.dshmizar.store.ActivityStore
 import me.shirazu.dshmizar.store.EncryptedAccountStore
 import me.shirazu.dshmizar.store.EncryptedCredentialStore
 import me.shirazu.dshmizar.store.FileSessionIndexStore
+import me.shirazu.dshmizar.store.PreferencesStore
 import me.shirazu.mizar.kit.CredentialStore
 import me.shirazu.mizar.kit.ServerScope
 import me.shirazu.mizar.kit.ServerSelection
@@ -25,6 +28,7 @@ class AndroidPushRouter(
     private val accounts: AccountStoring = EncryptedAccountStore(context),
     private val selection: () -> ServerSelection = { ActivityStore(context).serverSelection() },
     private val now: () -> Long = System::currentTimeMillis,
+    private val preferences: Preferences = PreferencesStore(context),
 ) {
     suspend fun receive(data: Map<String, String>): PushRoutingResult {
         when (val decoded = AndroidPushDecoder.decode(data)) {
@@ -53,10 +57,11 @@ class AndroidPushRouter(
 
                 return when (event) {
                     is AndroidPushEvent.AlertEvent -> {
+                        val current = preferences.appPreferences()
                         if (!isFresh(event.sentAtMillis)) {
                             PushRoutingResult.Stale
-                        } else if (alertAllowed(context, event)) {
-                            val posted = AndroidPushNotifications.show(context, identity, event)
+                        } else if (PushNotificationPolicy.allows(current, event)) {
+                            val posted = AndroidPushNotifications.show(context, identity, event, current)
                             PushRoutingResult.ShowAlert(posted)
                         } else {
                             PushRoutingResult.Suppressed
@@ -99,11 +104,18 @@ class AndroidPushRouter(
             }
             if (matchingHosts != 1 && !(matchingHosts == 0 && currentHosts.size == 1)) return false
         }
-        val store = ActivityStore(context)
-        when (message.data["kind"]) {
-            "approval" -> if (!store.notifyApprovals()) return false
-            "question" -> if (!store.notifyQuestions()) return false
-            "turn-complete" -> if (!store.notifyCompleted() && !store.notifyInterrupted()) return false
+        val current = preferences.appPreferences()
+        if (!PushNotificationPolicy.allowsLegacy(
+                preferences = current,
+                title = title,
+                body = body,
+                sessionId = sessionId,
+                kindWire = message.data["kind"],
+                reasonWire = message.data["reason"],
+                explicitEngine = message.data["engine"],
+            )
+        ) {
+            return false
         }
         Notifications.ensureChannel(context)
         return Notifications.show(context, title, body, sessionId)
@@ -112,19 +124,6 @@ class AndroidPushRouter(
     private fun isFresh(sentAtMillis: Long): Boolean {
         val age = now() - sentAtMillis
         return age in -FUTURE_TOLERANCE_MILLIS..MAX_ALERT_AGE_MILLIS
-    }
-
-    private fun alertAllowed(context: Context, event: AndroidPushEvent.AlertEvent): Boolean {
-        val store = ActivityStore(context)
-        return when (event.kind) {
-            AndroidPushEvent.Alert.Kind.APPROVAL -> store.notifyApprovals()
-            AndroidPushEvent.Alert.Kind.QUESTION -> store.notifyQuestions()
-            AndroidPushEvent.Alert.Kind.TURN_COMPLETE -> when (event.reason) {
-                AndroidPushEvent.Alert.TurnReason.COMPLETED -> store.notifyCompleted()
-                AndroidPushEvent.Alert.TurnReason.INTERRUPTED -> store.notifyInterrupted()
-                null -> store.notifyCompleted() || store.notifyInterrupted()
-            }
-        }
     }
 
     private companion object {

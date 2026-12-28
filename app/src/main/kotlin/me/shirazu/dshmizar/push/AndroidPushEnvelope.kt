@@ -53,6 +53,8 @@ sealed interface AndroidPushEvent {
         override val requestId: String?,
         override val callId: String?,
         override val reason: Alert.TurnReason?,
+        /** Optional explicit engine from a newer relay; sessionId prefix is the fallback. */
+        val engine: String? = null,
     ) : Alert
 
     data class ActivityEvent(
@@ -132,6 +134,7 @@ object AndroidPushDecoder {
             ?: if (data.containsKey("revision")) return AndroidPushDecode.Ignored else null
         val requestId = data.optional("requestId", MAX_ID_LENGTH)
         val callId = data.optional("callId", MAX_ID_LENGTH)
+        val engine = data.optional("engine", MAX_ID_LENGTH)
         if (kind == AndroidPushEvent.Alert.Kind.APPROVAL && requestId == null) {
             return AndroidPushDecode.Ignored
         }
@@ -159,6 +162,7 @@ object AndroidPushDecoder {
                 requestId = requestId,
                 callId = callId,
                 reason = reason,
+                engine = engine,
             ),
         )
     }

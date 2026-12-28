@@ -15,6 +15,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.graphics.drawable.IconCompat
 import me.shirazu.dshmizar.MainActivity
 import me.shirazu.dshmizar.R
+import me.shirazu.dshmizar.domain.AppPreferences
+import me.shirazu.dshmizar.domain.appPreferences
+import me.shirazu.dshmizar.store.PreferencesStore
 
 object PushNotificationExtras {
     const val SCHEMA = "me.shirazu.dshmizar.push.schema"
@@ -44,7 +47,16 @@ data class PushNavigationTarget(
 object AndroidPushNotifications {
     private const val NOTIFICATION_ID = 1_100
 
-    fun show(context: Context, identity: PushPairIdentity, event: AndroidPushEvent.AlertEvent): Boolean {
+    fun show(
+        context: Context,
+        identity: PushPairIdentity,
+        event: AndroidPushEvent.AlertEvent,
+        preferences: AppPreferences? = null,
+    ): Boolean {
+        // Defense in depth: the router already applies this policy and returns
+        // Suppressed; a direct caller must not bypass kind, agent or content filters.
+        val current = preferences ?: PreferencesStore(context).appPreferences()
+        if (!PushNotificationPolicy.allows(current, event)) return false
         if (!notificationsAllowed(context)) return false
         Notifications.ensureChannel(context)
 

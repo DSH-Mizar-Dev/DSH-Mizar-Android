@@ -21,6 +21,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import me.shirazu.dshmizar.MainActivity
 import me.shirazu.dshmizar.R
+import me.shirazu.dshmizar.domain.NotificationKind
+import me.shirazu.dshmizar.domain.appPreferences
+import me.shirazu.dshmizar.store.PreferencesStore
 import java.util.concurrent.TimeUnit
 
 /**
@@ -134,7 +137,24 @@ object Notifications {
         body: String,
         sessionId: String?,
         baseId: Int = PENDING_NOTIFICATION_BASE,
+        kind: NotificationKind? = null,
+        explicitEngine: String? = null,
     ): Boolean {
+        // Local notices obey the same per-agent and content filters as remote ones.
+        // An unknown kind (null) is shown, matching iOS; callers that know the kind
+        // can pass it and have the four switches checked here too.
+        val preferences = PreferencesStore(context).appPreferences()
+        if (!PushNotificationPolicy.allowsLocal(
+                preferences = preferences,
+                title = title,
+                body = body,
+                sessionId = sessionId,
+                kind = kind,
+                explicitEngine = explicitEngine,
+            )
+        ) {
+            return false
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED

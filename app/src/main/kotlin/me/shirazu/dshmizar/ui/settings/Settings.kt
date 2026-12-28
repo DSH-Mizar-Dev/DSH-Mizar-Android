@@ -40,6 +40,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.AccentTint
+import me.shirazu.dshmizar.domain.AppPreferences
+import me.shirazu.dshmizar.domain.NotificationContentFilterMode
+import me.shirazu.dshmizar.domain.ReadingScale
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.ThemeMode
 import me.shirazu.dshmizar.ui.account.AccountRow
@@ -53,10 +57,12 @@ import me.shirazu.dshmizar.ui.pairing.NamingDialog
 import me.shirazu.dshmizar.ui.settings.pages.AboutSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.AccountSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.CommunitySettingsPage
+import me.shirazu.dshmizar.ui.settings.pages.ComposerSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.FilesSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.LocalAgentSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.LogsSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.NotificationsSettingsPage
+import me.shirazu.dshmizar.ui.settings.pages.ReadingSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.SendingSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.ServerSettingsPage
 import me.shirazu.dshmizar.ui.settings.pages.TransferSettingsPage
@@ -127,7 +133,26 @@ fun SettingsDialog(
     // (an announcement banner's button, a deep link). `null` lands on the directory,
     // which is what the gear means.
     initialTopic: SettingsTopic? = null,
+    // Reading / composer / notification fine-tuning. Every parameter defaults so the
+    // existing Sidebar call compiles unchanged until the Lead wires the snapshot and
+    // setters from PreferencesCoordinator.
+    appPreferences: AppPreferences? = null,
+    onReadingScale: ((ReadingScale) -> Unit)? = null,
+    onWrapCodeBlocks: ((Boolean) -> Unit)? = null,
+    onTypewriterStreaming: ((Boolean) -> Unit)? = null,
+    onExpandThinkingByDefault: ((Boolean) -> Unit)? = null,
+    onAccentTint: ((AccentTint) -> Unit)? = null,
+    onHoldToDictateEnabled: ((Boolean) -> Unit)? = null,
+    onDictationAutoSend: ((Boolean) -> Unit)? = null,
+    onScrollDismissesKeyboard: ((Boolean) -> Unit)? = null,
+    onAutoFocusComposerOnOpen: ((Boolean) -> Unit)? = null,
+    onSwipeToOpenDrawers: ((Boolean) -> Unit)? = null,
+    onEngineNotificationsEnabled: ((String, Boolean) -> Unit)? = null,
+    onNotificationFilterMode: ((NotificationContentFilterMode) -> Unit)? = null,
+    onAddMutedKeyword: ((String) -> Unit)? = null,
+    onRemoveMutedKeyword: ((String) -> Unit)? = null,
 ) {
+    val resolvedPreferences = appPreferences ?: AppPreferences()
     // A shelf to open as the window appears. Keyed on the request so a second one
     // -- a deep link while the window is already open -- opens its shelf too.
     var topic by remember(initialTopic) { mutableStateOf(initialTopic) }
@@ -183,6 +208,31 @@ fun SettingsDialog(
                     onNotifyQuestions = onNotifyQuestions,
                     onNotifyApprovals = onNotifyApprovals,
                     onHaptics = onHaptics,
+                    preferences = resolvedPreferences,
+                    onEngineNotificationsEnabled = onEngineNotificationsEnabled,
+                    onNotificationFilterMode = onNotificationFilterMode,
+                    onAddMutedKeyword = onAddMutedKeyword,
+                    onRemoveMutedKeyword = onRemoveMutedKeyword,
+                )
+                SettingsTopic.READING -> ReadingSettingsPage(
+                    preferences = resolvedPreferences,
+                    onReadingScale = onReadingScale,
+                    onWrapCodeBlocks = onWrapCodeBlocks,
+                    onTypewriterStreaming = onTypewriterStreaming,
+                    onExpandThinkingByDefault = onExpandThinkingByDefault,
+                    onAccentTint = onAccentTint,
+                    onBack = onBack,
+                    onDone = onDismiss,
+                )
+                SettingsTopic.COMPOSER -> ComposerSettingsPage(
+                    preferences = resolvedPreferences,
+                    onHoldToDictateEnabled = onHoldToDictateEnabled,
+                    onDictationAutoSend = onDictationAutoSend,
+                    onScrollDismissesKeyboard = onScrollDismissesKeyboard,
+                    onAutoFocusComposerOnOpen = onAutoFocusComposerOnOpen,
+                    onSwipeToOpenDrawers = onSwipeToOpenDrawers,
+                    onBack = onBack,
+                    onDone = onDismiss,
                 )
                 SettingsTopic.SENDING -> SendingSettingsPage(
                     steerByDefault = state.steerByDefault,

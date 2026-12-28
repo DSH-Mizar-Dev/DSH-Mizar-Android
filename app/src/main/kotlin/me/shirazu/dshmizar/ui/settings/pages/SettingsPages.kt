@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -45,11 +46,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import me.shirazu.dshmizar.BuildConfig
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.AgentEngine
+import me.shirazu.dshmizar.domain.AppPreferences
+import me.shirazu.dshmizar.domain.NotificationContentFilterMode
 import me.shirazu.dshmizar.push.LiveTurn
 import me.shirazu.dshmizar.ui.Format
 import me.shirazu.dshmizar.ui.MizarColors
@@ -168,8 +173,14 @@ internal fun NotificationsSettingsPage(
     onNotifyQuestions: (Boolean) -> Unit,
     onNotifyApprovals: (Boolean) -> Unit,
     onHaptics: (Boolean) -> Unit,
+    preferences: AppPreferences = AppPreferences(),
+    onEngineNotificationsEnabled: ((String, Boolean) -> Unit)? = null,
+    onNotificationFilterMode: ((NotificationContentFilterMode) -> Unit)? = null,
+    onAddMutedKeyword: ((String) -> Unit)? = null,
+    onRemoveMutedKeyword: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    var keyword by remember { mutableStateOf("") }
     // The system can still veto every switch below; saying so here is the
     // difference between "the app is broken" and "notifications are off".
     val allowed = remember { NotificationManagerCompat.from(context).areNotificationsEnabled() }
@@ -221,6 +232,95 @@ internal fun NotificationsSettingsPage(
         SettingToggle(stringResource(R.string.notify_interrupted), state.notifyInterrupted, onNotifyInterrupted)
         SettingToggle(stringResource(R.string.notify_questions), state.notifyQuestions, onNotifyQuestions)
         SettingToggle(stringResource(R.string.notify_approvals), state.notifyApprovals, onNotifyApprovals)
+
+        SectionLabel(stringResource(R.string.prefs_notify_engine_section))
+        for (engine in AgentEngine.entries) {
+            SettingToggle(
+                label = engine.productName,
+                checked = preferences.isAgentNotificationEnabled(engine.wireName),
+                onChange = { enabled -> onEngineNotificationsEnabled?.invoke(engine.wireName, enabled) },
+                modifier = Modifier.testTag("settings.notify.engine.${engine.wireName}"),
+            )
+        }
+        SettingsNote(stringResource(R.string.prefs_notify_engine_note))
+
+        SectionLabel(stringResource(R.string.prefs_notify_filter_section))
+        val modes = NotificationContentFilterMode.entries
+        SegmentedControl(
+            options = listOf(
+                stringResource(R.string.prefs_notify_filter_allow_all),
+                stringResource(R.string.prefs_notify_filter_muted_keywords),
+            ),
+            selected = modes.indexOf(preferences.contentFilter.mode).coerceAtLeast(0),
+            onSelect = { index -> onNotificationFilterMode?.invoke(modes[index]) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .testTag("settings.notify.filterMode"),
+        )
+        if (preferences.contentFilter.mode == NotificationContentFilterMode.MUTE_KEYWORDS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = keyword,
+                    onValueChange = { keyword = it },
+                    label = { Text(stringResource(R.string.prefs_notify_keyword_input)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f).testTag("settings.notify.keywordInput"),
+                )
+                Spacer(Modifier.width(6.dp))
+                TextButton(
+                    onClick = {
+                        val trimmed = keyword.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onAddMutedKeyword?.invoke(trimmed)
+                            keyword = ""
+                        }
+                    },
+                    enabled = keyword.isNotBlank(),
+                    modifier = Modifier.testTag("settings.notify.keywordAdd"),
+                ) {
+                    Text(stringResource(R.string.prefs_notify_keyword_add))
+                }
+            }
+            if (preferences.contentFilter.mutedKeywords.isEmpty()) {
+                SettingsNote(stringResource(R.string.prefs_notify_keywords_empty))
+            } else {
+                for (word in preferences.contentFilter.mutedKeywords) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 2.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.md)
+                            .padding(start = 10.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = word,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            onClick = { onRemoveMutedKeyword?.invoke(word) },
+                            modifier = Modifier.testTag("settings.notify.keyword.remove"),
+                        ) {
+                            Text(stringResource(R.string.prefs_notify_keyword_remove))
+                        }
+                    }
+                }
+            }
+            SettingsNote(stringResource(R.string.prefs_notify_filter_note))
+        } else {
+            SettingsNote(stringResource(R.string.prefs_notify_filter_allow_note))
+        }
+        SettingsNote(stringResource(R.string.prefs_notify_boundary_note))
+
         SectionLabel(stringResource(R.string.haptics))
         SettingToggle(stringResource(R.string.haptics_enabled), state.hapticsEnabled, onHaptics)
         SectionLabel(stringResource(R.string.shell_settings_live_updates_section))

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the reading, composer and notification fine-tuning preferences.
+  Kept in their own catalogue so the shared strings.xml file is not edited by this
+  feature; every key is prefixed `prefs_`.
+-->
+<resources>
+
+    <!-- Settings directory shelves -->
+    <string name="prefs_topic_reading">Reading &amp; Appearance</string>
+    <string name="prefs_topic_reading_summary">Reading text size, code wrapping, process unfolding and accent.</string>
+    <string name="prefs_topic_composer">Composer &amp; Input</string>
+    <string name="prefs_topic_composer_summary">Dictation, keyboard dismissal, composer focus and drawer gestures.</string>
+
+    <!-- Reading and appearance -->
+    <string name="prefs_reading_scale">Reading text size</string>
+    <string name="prefs_reading_scale_standard">Standard</string>
+    <string name="prefs_reading_scale_large">Large</string>
+    <string name="prefs_reading_scale_extra_large">Extra large</string>
+    <string name="prefs_wrap_code_blocks">Wrap code blocks</string>
+    <string name="prefs_typewriter_streaming">Typewriter streaming</string>
+    <string name="prefs_typewriter_streaming_note">Off shows live text at once. The slow typewriter diagnostic only applies while streaming is on; turning streaming off clears it.</string>
+    <string name="prefs_expand_thinking">Expand process details by default</string>
+    <string name="prefs_accent_tint">Accent color</string>
+    <string name="prefs_accent_mizar">Default</string>
+    <string name="prefs_accent_indigo">Indigo</string>
+    <string name="prefs_accent_emerald">Emerald</string>
+    <string name="prefs_accent_coral">Coral</string>
+    <string name="prefs_accent_graphite">Graphite</string>
+    <string name="prefs_accent_note">Uses the Android Material accent palette. Default keeps the existing console cyan.</string>
+    <string name="prefs_reading_note">Reading size, code wrapping and process unfolding apply to conversation text on this phone.</string>
+
+    <!-- Composer and input -->
+    <string name="prefs_hold_to_dictate">Hold composer to dictate</string>
+    <string name="prefs_dictation_auto_send">Send dictation automatically</string>
+    <string name="prefs_scroll_dismiss_keyboard">Dismiss keyboard when scrolling</string>
+    <string name="prefs_auto_focus_composer">Focus composer when opening a session</string>
+    <string name="prefs_swipe_open_drawers">Swipe to open drawers</string>
+    <string name="prefs_composer_note">These input switches apply on this phone and are read by the conversation screen.</string>
+
+    <!-- Notifications: per-agent silence and content filter -->
+    <string name="prefs_notify_engine_section">Mute notifications by agent</string>
+    <string name="prefs_notify_engine_note">Turn an agent off to mute all of its notification kinds on this phone and in the active-agent push registration sent to the host.</string>
+    <string name="prefs_notify_filter_section">Notification content filter</string>
+    <string name="prefs_notify_filter_allow_all">Show all</string>
+    <string name="prefs_notify_filter_muted_keywords">Filter keywords</string>
+    <string name="prefs_notify_keyword_input">Add a keyword</string>
+    <string name="prefs_notify_keyword_add">Add</string>
+    <string name="prefs_notify_keyword_remove">Remove</string>
+    <string name="prefs_notify_keywords_empty">No muted keywords yet.</string>
+    <string name="prefs_notify_filter_note">A notification whose title or body contains one of these keywords is suppressed on this phone. Matching ignores case and surrounding whitespace, and works for Chinese text too.</string>
+    <string name="prefs_notify_filter_allow_note">All notification content is allowed; only the kind and agent switches apply.</string>
+    <string name="prefs_notify_boundary_note">Kind switches and a muted agent are included in push registration for the host (approval, question, turn_end). Per-agent silence and keyword filtering also apply locally before this phone shows a notification; background pushes the host sends before registration changes are only prevented by the host.</string>
+
+</resources>

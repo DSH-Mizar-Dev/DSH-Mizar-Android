@@ -12,7 +12,9 @@ import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
@@ -67,6 +69,16 @@ enum class SettingsTopic(
         R.string.shell_topic_server,
         R.string.shell_topic_server_summary,
         Icons.Default.Public,
+    ),
+    READING(
+        R.string.prefs_topic_reading,
+        R.string.prefs_topic_reading_summary,
+        Icons.Default.MenuBook,
+    ),
+    COMPOSER(
+        R.string.prefs_topic_composer,
+        R.string.prefs_topic_composer_summary,
+        Icons.Default.Keyboard,
     ),
     NOTIFICATIONS(
         R.string.shell_topic_notifications,
