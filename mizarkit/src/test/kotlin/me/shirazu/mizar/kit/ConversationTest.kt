@@ -888,7 +888,7 @@ class ConversationTest {
             ]}
             """.trimIndent(),
         )
-        assertEquals(4, items[0].seq)
+        assertEquals(4L, items[0].seq)
     }
 
     // MARK: - Ordering
@@ -921,10 +921,10 @@ class ConversationTest {
         )
         // The projection keeps the log's own order: `seq` is a tie-break for the
         // merge, and re-ordering a single page in the projection is not its job.
-        assertEquals(listOf(12, 10, 11), items.map { it.seq })
+        assertEquals(listOf(12L, 10L, 11L), items.map { it.seq })
 
         val merged = mergeConversations(cached = emptyList(), fresh = items)
-        assertEquals(listOf(10, 11, 12), merged.map { it.seq })
+        assertEquals(listOf(10L, 11L, 12L), merged.map { it.seq })
     }
 
     // MARK: - The merge
@@ -958,7 +958,7 @@ class ConversationTest {
             ),
             fresh = listOf(message("seq-11", "second", at, ConversationItem.Role.ASSISTANT)),
         )
-        assertEquals(listOf(10, 11, 12), merged.map { it.seq })
+        assertEquals(listOf(10L, 11L, 12L), merged.map { it.seq })
     }
 
     @Test
@@ -1039,7 +1039,7 @@ class ConversationTest {
         // `turn/start` that opened it*. The start record draws nothing, but a turn
         // stopped before it said anything has no items at all, and without its own
         // position it could not be placed after the prompt waiting for it.
-        assertEquals(1, turn.orderSeq)
+        assertEquals(1L, turn.orderSeq)
     }
 
     @Test
@@ -1423,7 +1423,7 @@ class ConversationTest {
         val merged = mergeTurns(cached = emptyList(), fresh = listOf(first, second))
 
         assertEquals(2, merged.size)
-        assertEquals(listOf(10, 20), merged.flatMap { it.prompts }.map { it.seq })
+        assertEquals(listOf(10L, 20L), merged.flatMap { it.prompts }.map { it.seq })
     }
 
     @Test
@@ -1440,8 +1440,8 @@ class ConversationTest {
         val merged = mergeTurns(cached = listOf(stored), fresh = listOf(windowed))
 
         assertEquals(1, merged.size)
-        assertEquals(listOf(9628), merged.first().prompts.map { it.seq })
-        assertEquals(listOf(9630, 9700), merged.first().steps.map { it.seq })
+        assertEquals(listOf(9628L), merged.first().prompts.map { it.seq })
+        assertEquals(listOf(9630L, 9700L), merged.first().steps.map { it.seq })
     }
 
     @Test
@@ -1532,8 +1532,8 @@ class ConversationTest {
         val merged = mergeTurns(cached = emptyList(), fresh = listOf(asked, carriedOn, andOn))
 
         assertEquals(1, merged.size, "the continuation is its own turn again")
-        assertEquals(listOf(100), merged.first().prompts.map { it.seq })
-        assertEquals(listOf(101, 200, 201, 300), merged.first().steps.map { it.seq })
+        assertEquals(listOf(100L), merged.first().prompts.map { it.seq })
+        assertEquals(listOf(101L, 200L, 201L, 300L), merged.first().steps.map { it.seq })
     }
 
     @Test
@@ -1563,7 +1563,7 @@ class ConversationTest {
         val merged = mergeTurns(cached = listOf(stranded, turn78), fresh = listOf(turn79))
 
         assertEquals(listOf(78, 79), merged.map { it.turn })
-        assertEquals(listOf(9628), merged.first().prompts.map { it.seq })
+        assertEquals(listOf(9628L), merged.first().prompts.map { it.seq })
     }
 
     @Test
@@ -1579,7 +1579,7 @@ class ConversationTest {
 
         assertEquals(2, merged.size)
         assertEquals(listOf(null, 3), merged.map { it.turn })
-        assertEquals(listOf(listOf(10), listOf(20)), merged.map { t -> t.prompts.map { it.seq } })
+        assertEquals(listOf(listOf(10L), listOf(20L)), merged.map { t -> t.prompts.map { it.seq } })
     }
 
     @Test
@@ -1602,12 +1602,12 @@ class ConversationTest {
 
         val reclaimed = reclaimStrandedPrompts(listOf(first, second))
         assertEquals(2, reclaimed.size)
-        assertEquals(listOf(listOf(10), listOf(20)), reclaimed.map { t -> t.prompts.map { it.seq } })
+        assertEquals(listOf(listOf(10L), listOf(20L)), reclaimed.map { t -> t.prompts.map { it.seq } })
 
         // And through the whole pipeline, where the merge used to overwrite one
         // of them with the other.
         val merged = mergeTurns(cached = emptyList(), fresh = listOf(first, second))
-        assertEquals(listOf(listOf(10), listOf(20)), merged.map { t -> t.prompts.map { it.seq } })
+        assertEquals(listOf(listOf(10L), listOf(20L)), merged.map { t -> t.prompts.map { it.seq } })
     }
 
     @Test
@@ -1741,8 +1741,8 @@ class ConversationTest {
             ),
         )
         assertEquals(1, merged.size)
-        assertEquals(listOf(10), merged.first().prompts.map { it.seq })
-        assertEquals(listOf(11, 20, 30), merged.first().steps.map { it.seq })
+        assertEquals(listOf(10L), merged.first().prompts.map { it.seq })
+        assertEquals(listOf(11L, 20L, 30L), merged.first().steps.map { it.seq })
     }
 
     @Test
@@ -1781,7 +1781,7 @@ class ConversationTest {
 
     @Test
     fun `an item's id is the log position when the log gave one`() {
-        assertEquals(8, message("seq-8", "x").seq)
+        assertEquals(8L, message("seq-8", "x").seq)
         assertNull(message("unknown-user/message", "x").seq)
     }
     // MARK: - A turn the host has recorded but not opened yet

@@ -182,6 +182,7 @@ import me.shirazu.mizar.kit.get
 import me.shirazu.mizar.kit.intValue
 import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonString
+import me.shirazu.mizar.kit.longValue
 import java.io.IOException
 import java.io.File
 import java.text.SimpleDateFormat
@@ -338,7 +339,7 @@ data class UiState(
     val selectedSessionId: String? = null,
     val conversation: List<ConversationItem> = emptyList(),
     val turns: List<ConversationTurn> = emptyList(),
-    val oldestSeq: Int? = null,
+    val oldestSeq: Long? = null,
     val hasMore: Boolean = false,
     val exhausted: Boolean = false,
     val stats: SessionStatsFrame? = null,
@@ -379,7 +380,7 @@ data class UiState(
     /** A refresh is in flight, so the screen can say so and refuse a second one. */
     val refreshing: Boolean = false,
     /** The log position this screen has read up to, so a refresh can ask for a delta. */
-    val newestSeq: Int? = null,
+    val newestSeq: Long? = null,
     /** How the screen is lit; the settings dialog can override the system. */
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     /** Silence finished-turn notices at night; the settings dialog owns the switch. */
@@ -2084,6 +2085,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // The agent scope travels in the hello frame: a socket cannot change
                 // which agent it is bound to after the handshake.
                 engine = activity.agentEngine(),
+                locale = me.shirazu.mizar.kit.MizarClientLocale.wireCode(
+                    java.util.Locale.getDefault().toLanguageTag(),
+                ),
             ),
             traffic,
         )
@@ -2717,7 +2721,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefetchJob = viewModelScope.launch(Dispatchers.IO) {
             val requests = candidates.map { row ->
                 val cached = runCatching { conversationCache.load(host.storageKey, row.sessionId) }.getOrNull()
-                val lastSeq = cached?.messages?.records?.lastOrNull()?.let(::seqOf)
+                val needsRepair = cached?.needsSeqPrecisionRepair == true
+                val lastSeq = if (needsRepair) null else cached?.messages?.records?.lastOrNull()?.let(::seqOf)
                 // A cache that holds records covers up to its own write instant; claiming
                 // the row's timestamp instead would ask "is my row newer than my row".
                 SessionSyncRequest(
@@ -2756,10 +2761,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** The log position inside a cached record, wrapped or bare. */
-    private fun seqOf(record: JsonElement): Int? {
+    private fun seqOf(record: JsonElement): Long? {
         val obj = record as? JsonObject ?: return null
         val seq = (obj["event"] as? JsonObject)?.get("seq") ?: obj["seq"]
-        return (seq as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        return seq.longValue()
     }
 
     // ── catalog change bursts ───────────────────────────────────────────────
@@ -3722,14 +3727,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** Load the open session: latch, epoch guard and the one retry live in the domain. */
-    suspend fun reload(tail: Int = FULL_PAGE, afterSeq: Int? = null) = conversation.reload(tail, afterSeq)
+    suspend fun reload(tail: Int = FULL_PAGE, afterSeq: Long? = null) = conversation.reload(tail, afterSeq)
 
     /** One page of records, then the figures. */
-    private suspend fun loadOnce(tail: Int = FULL_PAGE, afterSeq: Int? = null) =
+    private suspend fun loadOnce(tail: Int = FULL_PAGE, afterSeq: Long? = null) =
         conversation.readOnce(tail, afterSeq)
 
     /** One round trip for the whole screen, when the host implements it. */
-    private suspend fun loadBundle(tail: Int, afterSeq: Int?): Boolean =
+    private suspend fun loadBundle(tail: Int, afterSeq: Long?): Boolean =
         conversation.refreshBundle(tail, afterSeq)
 
     suspend fun loadOlder(): Int? = conversation.loadOlder()
@@ -3826,7 +3831,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * @param atSeq the turn's true inclusive `turn/end.seq`, never a turn number:
      *   the host validates that the boundary exists and is complete.
      */
-    fun forkSession(atSeq: Int) {
+    fun forkSession(atSeq: Long) {
         val sessionId = _state.value.selectedSessionId ?: return
         val socket = ownership.current ?: return
         viewModelScope.launch {
@@ -4565,7 +4570,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val updated = host.copy(authority = address)
                     val candidateWelcome = runCatching {
                         val candidate = MizarConnection(
-                            updated.configurationFor(MizarConnection.Endpoint.Direct(address), appVersion, deviceModel),
+                            updated.configurationFor(
+                                MizarConnection.Endpoint.Direct(address),
+                                appVersion,
+                                deviceModel,
+                                locale = me.shirazu.mizar.kit.MizarClientLocale.wireCode(
+                                    java.util.Locale.getDefault().toLanguageTag(),
+                                ),
+                            ),
                         )
                         val hello = candidate.connect()
                         if (hello.hostId != welcome.hostId) {

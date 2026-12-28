@@ -8,8 +8,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import me.shirazu.mizar.kit.DelegationProvenance
+import me.shirazu.mizar.kit.NarrativeFlow
 import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionStatsResult
+import me.shirazu.mizar.kit.TurnNarrativeSegment
+import me.shirazu.mizar.kit.longValue
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -33,7 +38,59 @@ data class CachedConversation(
     val messages: SessionMessagesResult,
     val stats: SessionStatsResult? = null,
     val updatedAtMillis: Long = System.currentTimeMillis(),
-)
+    /**
+     * Process rows for this session, when the host speaks `narrative.v1`.
+     *
+     * Optional so a cache from before `narrative.v1` still opens, and so a page
+     * that did not carry them does not wipe a copy the phone already kept.
+     */
+    val narratives: List<TurnNarrativeSegment>? = null,
+    /** Lineage, when this session is a delegated sub-agent. */
+    val provenance: DelegationProvenance? = null,
+    /**
+     * Whether this file was written by a decoder that keeps integers above `2^53`.
+     * `null` is a cache from before that fix. Optional so those files still open.
+     */
+    val seqPrecisionFixed: Boolean? = null,
+) {
+    /**
+     * The stored watermark was rounded through `Double` and must be re-read in
+     * full once. A flag of `true`, or any ordinary small `seq`, is left alone.
+     */
+    val needsSeqPrecisionRepair: Boolean
+        get() {
+            if (seqPrecisionFixed == true) return false
+            val seqs = buildList {
+                messages.asOfSeq?.let { add(it) }
+                messages.records.forEach { record -> recordSeq(record)?.let { add(it) } }
+                narratives?.forEach { segment ->
+                    segment.anchorSeq?.let { add(it) }
+                }
+            }
+            return seqs.any { it > SEQ_PRECISION_LIMIT }
+        }
+
+    /** The same entry with its process rows and lineage replaced (absent keeps the old value). */
+    fun replacingNarrative(
+        segments: List<TurnNarrativeSegment>?,
+        provenance: DelegationProvenance?,
+    ): CachedConversation = copy(
+        narratives = segments ?: narratives,
+        provenance = provenance ?: this.provenance,
+    )
+
+    companion object {
+        /** `2^53`. Every integer above this is not an exact `Double`. */
+        const val SEQ_PRECISION_LIMIT: Long = 9_007_199_254_740_992L
+    }
+}
+
+/** The log position inside a cached record, wrapped or bare. */
+private fun recordSeq(record: JsonElement): Long? {
+    val obj = record as? JsonObject ?: return null
+    val payload = obj["event"] as? JsonObject ?: obj
+    return payload["seq"].longValue()
+}
 
 class ConversationCache internal constructor(
     private val directory: File,
@@ -62,10 +119,25 @@ class ConversationCache internal constructor(
     suspend fun record(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
         runCatching {
             val previous = load(hostId, sessionId)
-            val merged = merge(previous?.messages?.records.orEmpty(), page.records)
+            // A rounded watermark cannot be merged with exact 64-bit seqs without
+            // keeping the wrong order; one full page replaces its content once.
+            val repairing = previous?.needsSeqPrecisionRepair == true
+            val merged = if (repairing) {
+                page.records.takeLast(MAX_RECORDS)
+            } else {
+                merge(previous?.messages?.records.orEmpty(), page.records)
+            }
             val snapshot = CachedConversation(
                 messages = page.copy(records = merged, hasMore = page.hasMore),
                 stats = previous?.stats,
+                updatedAtMillis = System.currentTimeMillis(),
+                narratives = if (repairing) {
+                    page.narratives
+                } else {
+                    NarrativeFlow.union(previous?.narratives, page.narratives)
+                },
+                provenance = page.provenance ?: previous?.provenance,
+                seqPrecisionFixed = true,
             )
             write(hostId, sessionId, snapshot)
             log("cache wrote ${merged.size} records for $sessionId")
@@ -87,6 +159,8 @@ class ConversationCache internal constructor(
      * the operator can still read offline.
      */
     suspend fun replace(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
+        val previous = load(hostId, sessionId)
+        val repairing = previous?.needsSeqPrecisionRepair == true
         write(
             hostId,
             sessionId,
@@ -94,6 +168,13 @@ class ConversationCache internal constructor(
                 messages = page,
                 stats = null,
                 updatedAtMillis = System.currentTimeMillis(),
+                narratives = if (repairing) {
+                    page.narratives
+                } else {
+                    NarrativeFlow.union(previous?.narratives, page.narratives)
+                },
+                provenance = page.provenance ?: previous?.provenance,
+                seqPrecisionFixed = true,
             ),
         )
     }

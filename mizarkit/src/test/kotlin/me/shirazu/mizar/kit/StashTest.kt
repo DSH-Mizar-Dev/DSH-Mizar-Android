@@ -214,7 +214,7 @@ class StashTest {
     fun `hello advertises stash capability and can omit it explicitly`() {
         val withIt = WIRE_JSON.parseToJsonElement(Frames.encodeHello("mz_x")).jsonObject
         assertEquals(
-            listOf("stash.v1"),
+            listOf("stash.v1", "narrative.v1", "delegation.portal.v1"),
             withIt["capabilities"]!!.jsonArray.map { it.jsonPrimitive.content },
         )
         val without = WIRE_JSON.parseToJsonElement(

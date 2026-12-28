@@ -78,7 +78,7 @@ internal class ActivityCoordinator(
             val socket = link() ?: return@launch
             store.update { it.copy(activityLoadingOlder = true) }
             runCatching {
-                socket.page(current.sessionId, OLDER_PAGE_ENTRIES, beforeSeq = oldest.toInt(), turn = turn)
+                socket.page(current.sessionId, OLDER_PAGE_ENTRIES, beforeSeq = oldest, turn = turn)
             }.onSuccess { page ->
                 store.update {
                     val merged = (page.entries + it.activity?.entries.orEmpty())

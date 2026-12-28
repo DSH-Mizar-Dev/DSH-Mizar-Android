@@ -97,7 +97,7 @@ internal fun ConversationList(
      */
     liveTurn: LiveTurnView? = null,
     /** Branch a finished turn into a new conversation, at the turn's end log position. */
-    onForkTurn: ((Int) -> Unit)? = null,
+    onForkTurn: ((Long) -> Unit)? = null,
 ) {
     // What the host says about the session, and how fresh the newest record is: the
     // pair decides whether a copy of a turn can still be "in flight". A stale copy is
@@ -274,7 +274,7 @@ private fun TurnSection(
     /** The state channel's view of this turn, when this is the one it describes. */
     live: LiveTurnView? = null,
     /** Branch this turn into a new conversation, when it has ended and a boundary is known. */
-    onForkTurn: ((Int) -> Unit)? = null,
+    onForkTurn: ((Long) -> Unit)? = null,
 ) {
     // The glow the turn index leaves behind: a wash that fades on its own, because the
     // point is to find the turn once, not to mark it. It comes up on the smooth spring
@@ -423,7 +423,7 @@ private fun TurnSummary(
     waiting: Boolean = false,
     canLoadDetail: Boolean = false,
     onLoadDetail: (Int) -> Unit = {},
-    onForkTurn: ((Int) -> Unit)? = null,
+    onForkTurn: ((Long) -> Unit)? = null,
 ) {
     // One small tap when a turn the operator is watching finishes. Only on the
     // change, never on the first draw of a finished turn.
@@ -642,7 +642,7 @@ private fun liveApplies(turn: ConversationTurn, live: LiveTurnView, isLast: Bool
  */
 private fun forkAction(
     turn: ConversationTurn,
-    onForkTurn: ((Int) -> Unit)?,
+    onForkTurn: ((Long) -> Unit)?,
     live: LiveTurnView,
 ): (() -> Unit)? {
     if (!live.settled || turn.turn == null || onForkTurn == null) return null

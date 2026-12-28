@@ -162,6 +162,11 @@ object Frames {
         id: String? = null,
         engine: String? = null,
         capabilities: List<String> = MIZAR_CLIENT_CAPABILITIES,
+        /**
+         * `"zh"` or `"en"`. Omitted when the caller has nothing to say, so an older
+         * encoded hello stays byte-for-byte what it was.
+         */
+        locale: String? = null,
     ): String = buildJsonObject {
         put("v", JsonPrimitive(MIZAR_PROTOCOL_VERSION))
         put("type", JsonPrimitive("hello"))
@@ -177,6 +182,7 @@ object Frames {
         if (capabilities.isNotEmpty()) {
             put("capabilities", JsonArray(capabilities.map(::JsonPrimitive)))
         }
+        if (locale != null) put("locale", JsonPrimitive(locale))
         put("protocolVersion", JsonPrimitive(MIZAR_PROTOCOL_VERSION))
     }.toString()
 

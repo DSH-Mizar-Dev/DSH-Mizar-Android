@@ -5,6 +5,7 @@ import kotlinx.serialization.json.put
 import me.shirazu.mizar.kit.MizarConnection
 import me.shirazu.mizar.kit.SessionActivityResult
 import me.shirazu.mizar.kit.jsonInt
+import me.shirazu.mizar.kit.jsonLong
 
 /**
  * The running turn's activity log, as the host serves it.
@@ -19,7 +20,7 @@ internal interface ActivityLink {
     suspend fun page(
         sessionId: String,
         maxEntries: Int,
-        beforeSeq: Int? = null,
+        beforeSeq: Long? = null,
         turn: Int? = null,
     ): SessionActivityResult
 }
@@ -30,14 +31,14 @@ internal class SocketActivityLink(private val socket: MizarConnection) : Activit
     override suspend fun page(
         sessionId: String,
         maxEntries: Int,
-        beforeSeq: Int?,
+        beforeSeq: Long?,
         turn: Int?,
     ): SessionActivityResult = socket.call(
         "session.activity",
         buildJsonObject {
             put("sessionId", sessionId)
             put("maxEntries", jsonInt(maxEntries))
-            beforeSeq?.let { put("beforeSeq", jsonInt(it)) }
+            beforeSeq?.let { put("beforeSeq", jsonLong(it)) }
             turn?.let { put("turn", jsonInt(it)) }
         },
     )

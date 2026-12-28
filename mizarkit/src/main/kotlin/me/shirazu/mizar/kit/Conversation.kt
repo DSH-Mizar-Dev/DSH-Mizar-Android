@@ -19,7 +19,8 @@ import kotlinx.serialization.json.put
 @Serializable
 data class SessionMessagesResult(
     val sessionId: String,
-    val asOfSeq: Int? = null,
+    /** The log cut this page was taken at; `null` when the session is unknown. */
+    val asOfSeq: Long? = null,
     val records: List<JsonElement> = emptyList(),
     val hasMore: Boolean = false,
     /**
@@ -35,6 +36,14 @@ data class SessionMessagesResult(
      * no token-meter projection) — unknown, never a zeroed window.
      */
     val context: ContextPressure? = null,
+    /**
+     * Process rows stored for this page, when the host speaks `narrative.v1`.
+     *
+     * `null` is "not sent" (an older host), never "this session has no process".
+     */
+    val narratives: List<TurnNarrativeSegment>? = null,
+    /** Lineage of a delegated sub-agent session, when this page is one. */
+    val provenance: DelegationProvenance? = null,
 )
 
 /**
@@ -53,7 +62,7 @@ sealed interface SessionMessagesCursor {
     data object Empty : SessionMessagesCursor
 
     /** The phone holds everything through this position. */
-    data class After(val seq: Int) : SessionMessagesCursor
+    data class After(val seq: Long) : SessionMessagesCursor
 
     /** Whether this is a delta read -- "what is new since a position". */
     val isDelta: Boolean get() = this is After
@@ -83,7 +92,7 @@ data class SessionSyncRequest(
             SessionMessagesCursor.Unstated -> Unit
             // Explicit null is a claim ("I hold nothing"), not an absent field.
             SessionMessagesCursor.Empty -> put("afterSeq", JsonNull)
-            is SessionMessagesCursor.After -> put("afterSeq", jsonInt(cursor.seq))
+            is SessionMessagesCursor.After -> put("afterSeq", jsonLong(cursor.seq))
         }
         updatedAt?.let { put("updatedAt", jsonDouble(it)) }
         parentSessionId?.let { put("parentSessionId", it) }
@@ -166,13 +175,21 @@ class SessionRecord(private val raw: JsonElement) {
     val timestampMillis: Long? get() = payload["time"].longValue()
 
     /**
+     * The record's position in the log, when it names one.
+     *
+     * Read through [payload] so both record shapes answer. Exact 64-bit: OpenCode's
+     * seq sits near 1.8e18, beyond `2^53`.
+     */
+    val seq: Long? get() = payload["seq"].longValue()
+
+    /**
      * A stable id for the items this record produces.
      *
      * `seq-<n>` when the log gave a position — the projection parses the number
      * back out of this id for tie-breaking, so the spelling is load-bearing.
      */
     val recordId: String
-        get() = payload["seq"].intValue()?.let { "seq-$it" } ?: "unknown-$eventName"
+        get() = seq?.let { "seq-$it" } ?: "unknown-$eventName"
 
     /** The turn this record belongs to, when it says. */
     val turn: Int? get() = payload["data"]["turn"].intValue()
@@ -272,8 +289,8 @@ sealed interface ConversationItem {
     }
 
     /** The log position, when the id carries one. */
-    val seq: Int?
-        get() = if (id.startsWith("seq-")) id.removePrefix("seq-").toIntOrNull() else null
+    val seq: Long?
+        get() = if (id.startsWith("seq-")) id.removePrefix("seq-").toLongOrNull() else null
 }
 
 /**
@@ -319,7 +336,7 @@ data class ConversationTurn(
      * that belongs to it, which is how that prompt ended up alone under a 已完成
      * row. The start record is the position it always had.
      */
-    val startSeq: Int? = null,
+    val startSeq: Long? = null,
     /**
      * The log position of the `turn/end` that closed this turn, when it had one.
      *
@@ -328,7 +345,7 @@ data class ConversationTurn(
      * cut the record off, so this is nullable and a caller that has no boundary must
      * not guess one.
      */
-    val endSeq: Int? = null,
+    val endSeq: Long? = null,
     /** The files this turn declared as deliverables, in the order it presented them. */
     val deliverables: List<DeliveredFile> = emptyList(),
 ) {
@@ -342,7 +359,7 @@ data class ConversationTurn(
     val id: String get() = turn?.let { it.toString() } ?: "unopened-${orderSeq?.toString() ?: "head"}"
 
     /** Where this turn sits in the log: the earliest position it holds, or opened at. */
-    val orderSeq: Int?
+    val orderSeq: Long?
         get() = listOfNotNull(items.mapNotNull { it.seq }.minOrNull(), startSeq).minOrNull()
 
     /** Prompts first, then everything the agent did. */
@@ -465,8 +482,8 @@ data class ConversationTurn(
     companion object {
         /** A total order over turns, oldest first, by log position rather than number. */
         val PRECEDES: Comparator<ConversationTurn> = Comparator { left, right ->
-            val lhs = left.orderSeq ?: Int.MAX_VALUE
-            val rhs = right.orderSeq ?: Int.MAX_VALUE
+            val lhs = left.orderSeq ?: Long.MAX_VALUE
+            val rhs = right.orderSeq ?: Long.MAX_VALUE
             if (lhs != rhs) lhs.compareTo(rhs) else (left.turn ?: Int.MAX_VALUE).compareTo(right.turn ?: Int.MAX_VALUE)
         }
 
@@ -518,8 +535,8 @@ object Conversation {
         val prompts = LinkedHashMap<Int?, MutableList<ConversationItem>>()
         val steps = LinkedHashMap<Int?, MutableList<ConversationItem>>()
         val started = HashMap<Int?, Long?>()
-        val openedAtSeq = HashMap<Int?, Int?>()
-        val closedAtSeq = HashMap<Int?, Int?>()
+        val openedAtSeq = HashMap<Int?, Long?>()
+        val closedAtSeq = HashMap<Int?, Long?>()
         val ended = HashMap<Int?, Long?>()
         val reason = HashMap<Int?, String?>()
         val delivered = HashMap<Int?, MutableList<DeliveredFile>>()
@@ -548,7 +565,7 @@ object Conversation {
                 "turn/start" -> {
                     if (turn !in order) order += turn
                     started[turn] = at
-                    openedAtSeq[turn] = record.payload["seq"].intValue()
+                    openedAtSeq[turn] = record.seq
                     flush(turn)
                 }
 
@@ -556,7 +573,7 @@ object Conversation {
                     ended[turn] = at
                     // The log position of this ending, for `session.fork`: the same
                     // field `turn/start` reads for its own opening position.
-                    closedAtSeq[turn] = record.payload["seq"].intValue()
+                    closedAtSeq[turn] = record.seq
                     reason[turn] = record.payload["data"]["reason"]["kind"].stringValue()
                     // The host reads the turn's `present` calls for us; a page carries
                     // summaries, so this is the only place the cards can come from.

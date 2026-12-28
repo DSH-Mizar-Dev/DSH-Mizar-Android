@@ -81,6 +81,7 @@ data class PairedHost(
         deviceModel: String?,
         headers: Map<String, String> = emptyMap(),
         engine: String? = null,
+        locale: String? = null,
     ) =
         when (endpoint) {
             is MizarConnection.Endpoint.Direct -> MizarConnection.Configuration(
@@ -89,6 +90,7 @@ data class PairedHost(
                 appVersion = appVersion,
                 deviceModel = deviceModel,
                 engine = engine,
+                locale = locale,
             )
 
             is MizarConnection.Endpoint.Relay -> MizarConnection.Configuration(
@@ -97,6 +99,7 @@ data class PairedHost(
                 appVersion = appVersion,
                 deviceModel = deviceModel,
                 engine = engine,
+                locale = locale,
                 // A relay is reached over TLS and through nginx, so its handshake is
                 // allowed to take longer than a LAN socket's.
                 handshakeTimeoutMillis = 20_000,

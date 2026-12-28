@@ -37,9 +37,19 @@ import javax.crypto.spec.SecretKeySpec
  */
 const val MIZAR_STASH_CAPABILITY: String = "stash.v1"
 
+/** The structured process stream (`narrative.update` / `narrative.answer`). */
+const val MIZAR_NARRATIVE_CAPABILITY: String = "narrative.v1"
+
+/** Remote-session lineage for delegated sub-agents. */
+const val MIZAR_DELEGATION_PORTAL_CAPABILITY: String = "delegation.portal.v1"
+
 /** Every capability this client advertises during `hello`. */
 val MIZAR_CLIENT_CAPABILITIES: List<String>
-    get() = if (StashEnvelope.isSupported()) listOf(MIZAR_STASH_CAPABILITY) else emptyList()
+    get() = buildList {
+        if (StashEnvelope.isSupported()) add(MIZAR_STASH_CAPABILITY)
+        add(MIZAR_NARRATIVE_CAPABILITY)
+        add(MIZAR_DELEGATION_PORTAL_CAPABILITY)
+    }
 
 /** The room, token digest and two independent secrets derived from one pairing. */
 data class StashCredentials(

@@ -61,30 +61,37 @@ fun JsonElement?.doubleValue(): Double? {
 /**
  * The numeric value as an `Int`, or `null`.
  *
- * Only when the number is exactly integral and inside `Int`'s range — see the
- * note on the file.
+ * Only when the value is exactly integral and inside `Int`'s range — see the
+ * note on the file. Large log positions must use [longValue].
  */
 fun JsonElement?.intValue(): Int? {
-    val number = doubleValue() ?: return null
-    if (!number.isFinite()) return null
-    if (number.roundToLong().toDouble() != number) return null
-    if (number < Int.MIN_VALUE.toDouble() || number > Int.MAX_VALUE.toDouble()) return null
-    return number.toInt()
+    val value = longValue() ?: return null
+    if (value < Int.MIN_VALUE || value > Int.MAX_VALUE) return null
+    return value.toInt()
 }
 
 /**
  * The numeric value as a `Long`, or `null`.
  *
- * Separate from [intValue] because the protocol's timestamps are epoch
- * milliseconds: ~1.79e12 truncated into an `Int` is a moment in 1970, and a
- * reader that did that would sort every session by nothing.
+ * `kotlinx.serialization` already preserves the literal text of a JSON number in
+ * [JsonPrimitive.content]. An integer literal is parsed straight from that text,
+ * so values above `2^53` (OpenCode's `seq` sits near 1.8e18) stay exact. A
+ * decimal/exponent literal is accepted only when its double value is integral and
+ * inside `Long`'s range.
  */
 fun JsonElement?.longValue(): Long? {
-    val number = doubleValue() ?: return null
+    val primitive = this as? JsonPrimitive ?: return null
+    if (primitive is JsonNull || primitive.isString) return null
+    val content = primitive.content
+    content.toLongOrNull()?.let { return it }
+    val number = primitive.doubleOrNull ?: return null
     if (!number.isFinite()) return null
-    if (number.roundToLong().toDouble() != number) return null
-    if (number < Long.MIN_VALUE.toDouble() || number > Long.MAX_VALUE.toDouble()) return null
-    return number.roundToLong()
+    val rounded = number.roundToLong()
+    if (rounded.toDouble() != number) return null
+    // `Long.MAX_VALUE.toDouble()` rounds up to 2^63, which no Long can hold.
+    if (number >= 9_223_372_036_854_775_808.0) return null
+    if (number < -9_223_372_036_854_775_808.0) return null
+    return rounded
 }
 
 /** This element when it is a JSON array, otherwise `null`. */

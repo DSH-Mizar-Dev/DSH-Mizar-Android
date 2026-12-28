@@ -74,6 +74,14 @@ data class HostInfo(
     val supportsDeepSeekBalance: Boolean
         get() = supports(PLUGIN_CAPABILITY_DEEPSEEK_BALANCE)
 
+    /** Whether the host speaks the `narrative.v1` stream (`session.narrative`, live events). */
+    val supportsNarrative: Boolean
+        get() = supports(PLUGIN_CAPABILITY_NARRATIVE)
+
+    /** Whether the host sends delegation lineage for remote sub-agent sessions. */
+    val supportsDelegationPortal: Boolean
+        get() = supports(PLUGIN_CAPABILITY_DELEGATION_PORTAL)
+
     companion object {
         /** The wallet card is available only on a DSH-scoped host that advertises it. */
         const val PLUGIN_CAPABILITY_DEEPSEEK_BALANCE: String = "deepseek.balance.v1"
@@ -83,6 +91,12 @@ data class HostInfo(
 
         /** The composer's working-tree capsule. */
         const val PLUGIN_CAPABILITY_WORKSPACE_GIT: String = "workspace.git.v1"
+
+        /** Structured process stream (`session.narrative`, `narrative.update/answer`). */
+        const val PLUGIN_CAPABILITY_NARRATIVE: String = "narrative.v1"
+
+        /** Remote delegation lineage. */
+        const val PLUGIN_CAPABILITY_DELEGATION_PORTAL: String = "delegation.portal.v1"
     }
 }
 
@@ -490,18 +504,18 @@ data class ArchiveSessionResult(val archived: Boolean = false)
 @Serializable
 data class SessionActivityResult(
     val sessionId: String,
-    val asOfSeq: Double? = null,
+    val asOfSeq: Long? = null,
     val turn: Int? = null,
     val entries: List<ActivityEntry> = emptyList(),
     val hasMore: Boolean = false,
-    val oldestSeq: Double? = null,
+    val oldestSeq: Long? = null,
 )
 
 /** One line of a running turn: thought, command, its output, or a tool call. */
 @Serializable
 data class ActivityEntry(
     val id: String,
-    val seq: Double,
+    val seq: Long? = null,
     val at: Double? = null,
     val kind: String,
     val title: String,

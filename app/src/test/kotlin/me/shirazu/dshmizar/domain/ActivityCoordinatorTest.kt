@@ -53,14 +53,14 @@ class ActivityCoordinatorTest {
         var answer = SessionActivityResult(sessionId = "s1", turn = 4, entries = listOf(entry("a")))
         var failure: Throwable? = null
         var olderAnswer: SessionActivityResult? = null
-        var lastBeforeSeq: Int? = null
+        var lastBeforeSeq: Long? = null
         var lastTurn: Int? = null
         var lastMax: Int? = null
 
         override suspend fun page(
             sessionId: String,
             maxEntries: Int,
-            beforeSeq: Int?,
+            beforeSeq: Long?,
             turn: Int?,
         ): SessionActivityResult {
             calls += if (beforeSeq == null) "page" else "older"
@@ -143,7 +143,7 @@ class ActivityCoordinatorTest {
                 turn = 4,
                 entries = listOf(entry("b"), entry("c")),
                 hasMore = true,
-                oldestSeq = 30.0,
+                oldestSeq = 30L,
             ),
         )
         f.server.olderAnswer = SessionActivityResult(
@@ -151,13 +151,13 @@ class ActivityCoordinatorTest {
             turn = 4,
             entries = listOf(entry("a"), entry("b")),
             hasMore = false,
-            oldestSeq = 10.0,
+            oldestSeq = 10L,
         )
 
         f.coordinator.loadOlder()
 
         assertEquals(listOf("a", "b", "c"), f.ui.activity?.entries?.map { it.id })
-        assertEquals(30, f.server.lastBeforeSeq)
+        assertEquals(30L, f.server.lastBeforeSeq)
         assertEquals(4, f.server.lastTurn)
         assertFalse(f.ui.activityLoadingOlder)
         assertFalse("the oldest page must not claim more", f.ui.activity?.hasMore ?: true)
@@ -172,7 +172,7 @@ class ActivityCoordinatorTest {
                 turn = 4,
                 entries = listOf(entry("a")),
                 hasMore = false,
-                oldestSeq = 10.0,
+                oldestSeq = 10L,
             ),
         )
 
@@ -190,7 +190,7 @@ class ActivityCoordinatorTest {
                 turn = 4,
                 entries = listOf(entry("b")),
                 hasMore = true,
-                oldestSeq = 30.0,
+                oldestSeq = 30L,
             ),
         )
         f.server.failure = IllegalStateException("no more")
@@ -203,6 +203,6 @@ class ActivityCoordinatorTest {
     }
 
     private companion object {
-        fun entry(id: String) = ActivityEntry(id = id, seq = 1.0, kind = "tool", title = id)
+        fun entry(id: String) = ActivityEntry(id = id, seq = 1L, kind = "tool", title = id)
     }
 }

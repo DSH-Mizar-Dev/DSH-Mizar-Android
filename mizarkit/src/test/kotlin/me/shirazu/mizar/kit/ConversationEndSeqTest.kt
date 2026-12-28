@@ -36,8 +36,8 @@ class ConversationEndSeqTest {
         )
 
         val turn = turns.single()
-        assertEquals(1, turn.startSeq)
-        assertEquals(7, turn.endSeq)
+        assertEquals(1L, turn.startSeq)
+        assertEquals(7L, turn.endSeq)
     }
 
     @Test
@@ -51,7 +51,7 @@ class ConversationEndSeqTest {
                 """,
             ),
         )
-        assertEquals(1, turns.single().startSeq)
+        assertEquals(1L, turns.single().startSeq)
         assertNull(turns.single().endSeq)
     }
 
@@ -69,8 +69,8 @@ class ConversationEndSeqTest {
         )
         val withoutEnd = withEnd.copy(endSeq = null)
 
-        assertEquals(7, withoutEnd.merging(withEnd).endSeq)
-        assertEquals(7, withEnd.merging(withoutEnd).endSeq)
+        assertEquals(7L, withoutEnd.merging(withEnd).endSeq)
+        assertEquals(7L, withEnd.merging(withoutEnd).endSeq)
         assertNull(withoutEnd.merging(withoutEnd).endSeq)
     }
 
@@ -86,6 +86,6 @@ class ConversationEndSeqTest {
             endedReason = null,
         )
         val closed = opened.copy(endedAtMillis = 1300, endedReason = "completed", endSeq = 9)
-        assertEquals(9, opened.absorbing(closed).endSeq)
+        assertEquals(9L, opened.absorbing(closed).endSeq)
     }
 }

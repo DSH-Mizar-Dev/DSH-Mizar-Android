@@ -29,6 +29,9 @@ import java.util.UUID
 /** How many state frames one connection keeps for a slow collector. */
 private const val STATE_FRAME_BUFFER = 256
 
+/** How many narrative events one session may buffer before the oldest are dropped. */
+private const val NARRATIVE_EVENT_BUFFER = 256
+
 /**
  * One authenticated connection to a host.
  *
@@ -76,6 +79,11 @@ class MizarConnection(
          * chooses. `null` keeps the old unlocked-to-everything connection.
          */
         val engine: String? = null,
+        /**
+         * `"zh"` or `"en"`, sent in `hello` when set. Null keeps the older hello
+         * byte-for-byte unchanged.
+         */
+        val locale: String? = null,
         val requestTimeoutMillis: Long = 60_000,
         val handshakeTimeoutMillis: Long = 20_000,
         /**
@@ -139,6 +147,14 @@ class MizarConnection(
      */
     private val stateChannels = HashMap<String, StateChannel>()
     private val stateLock = Any()
+
+    /**
+     * Narrative events since the screen last read, one list per session.
+     *
+     * The reader coroutine appends; the UI drains. Guarded by [narrativeLock].
+     */
+    private val narrativeEvents = HashMap<String, MutableList<NarrativeEvent>>()
+    private val narrativeLock = Any()
 
     /**
      * Every state frame this socket delivered, oldest first while a collector keeps up.
@@ -217,6 +233,7 @@ class MizarConnection(
         // state machine; keeping the old channel would make every new frame look
         // stale and the phone would freeze until the app was killed.
         clearStateChannels()
+        synchronized(narrativeLock) { narrativeEvents.clear() }
         val socket = makeTransport()
         transport = socket
 
@@ -242,6 +259,7 @@ class MizarConnection(
                     appVersion = configuration.appVersion,
                     deviceModel = configuration.deviceModel,
                     engine = configuration.engine,
+                    locale = configuration.locale,
                 ),
             )
         } catch (error: Throwable) {
@@ -419,13 +437,25 @@ class MizarConnection(
      *   seq or a turn number: the host validates the boundary exists and is complete.
      * @returns the new session's id, or `null` when the host predates the method.
      */
-    suspend fun forkSession(sessionId: String, atSeq: Int): ForkResult? =
+    suspend fun forkSession(sessionId: String, atSeq: Long): ForkResult? =
         optionalCall(
             "session.fork",
             buildJsonObject {
                 put("sessionId", sessionId)
-                put("atSeq", jsonInt(atSeq))
+                put("atSeq", jsonLong(atSeq))
             },
+        )
+
+    /**
+     * `session.narrative` — the process snapshot for one session.
+     *
+     * @returns the snapshot, or `null` when the host predates `narrative.v1`
+     *   (`NOT_IMPLEMENTED`). Any other failure is thrown.
+     */
+    suspend fun sessionNarrative(sessionId: String): SessionNarrativeSnapshot? =
+        optionalCall(
+            "session.narrative",
+            buildJsonObject { put("sessionId", sessionId) },
         )
 
     /** `usage.overview` — the home page's per-day work history, or `null` on an older host. */
@@ -641,6 +671,37 @@ class MizarConnection(
         synchronized(stateLock) { stateChannels.clear() }
     }
 
+    /**
+     * Keep a narrative event for the session it names.
+     *
+     * A malformed event or one with no session id is dropped rather than allowed
+     * to break the socket. The buffer is bounded per session; the oldest events go
+     * first, and the host's `session.narrative` snapshot recovers a gap.
+     */
+    private fun bufferNarrative(name: String, data: JsonElement) {
+        val event = NarrativeReducer.decode(name, data) ?: return
+        val sessionId = event.sessionId
+        if (sessionId.isEmpty()) return
+        synchronized(narrativeLock) {
+            val buffered = narrativeEvents.getOrPut(sessionId) { mutableListOf() }
+            buffered += event
+            if (buffered.size > NARRATIVE_EVENT_BUFFER) {
+                buffered.subList(0, buffered.size - NARRATIVE_EVENT_BUFFER).clear()
+            }
+        }
+    }
+
+    /**
+     * Take the narrative events buffered for one session, oldest first.
+     *
+     * Draining is deliberate: the caller is the screen drawing that session's
+     * stream, and a second reader would apply the same event twice.
+     */
+    fun drainNarrativeEvents(sessionId: String): List<NarrativeEvent> =
+        synchronized(narrativeLock) {
+            narrativeEvents.remove(sessionId)?.toList().orEmpty()
+        }
+
     private fun route(frame: ServerFrame) {
         when (frame) {
             is ServerFrame.Welcome -> {
@@ -667,6 +728,7 @@ class MizarConnection(
             }
 
             is ServerFrame.Event -> {
+                bufferNarrative(frame.name, frame.data)
                 traffic?.event(frame.name, null)
                 publish(frame)
             }

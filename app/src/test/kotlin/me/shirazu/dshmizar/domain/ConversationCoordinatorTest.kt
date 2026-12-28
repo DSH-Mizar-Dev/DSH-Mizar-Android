@@ -325,7 +325,7 @@ class ConversationCoordinatorTest {
         val added = runBlocking { f.coordinator.loadOlder() }
 
         assertTrue("the merge added lines", (added ?: 0) > 0)
-        assertEquals(3, f.ui.oldestSeq ?: -1)
+        assertEquals(3L, f.ui.oldestSeq ?: -1L)
     }
 
     @Test
@@ -336,8 +336,8 @@ class ConversationCoordinatorTest {
 
         f.coordinator.loadTurnDetail(1)
 
-        assertEquals("a detail page must not drag the top of the log down", 10, f.ui.oldestSeq ?: -1)
-        assertEquals("nor move where the next refresh asks from", 20, f.ui.newestSeq ?: -1)
+        assertEquals("a detail page must not drag the top of the log down", 10L, f.ui.oldestSeq ?: -1L)
+        assertEquals("nor move where the next refresh asks from", 20L, f.ui.newestSeq ?: -1L)
         assertTrue("but its records are merged", f.ui.conversation.isNotEmpty())
     }
 

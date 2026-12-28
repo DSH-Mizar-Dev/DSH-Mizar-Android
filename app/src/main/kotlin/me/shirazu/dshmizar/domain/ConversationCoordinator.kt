@@ -22,8 +22,8 @@ import me.shirazu.mizar.kit.SessionStatsResult
 import me.shirazu.mizar.kit.StashConversationProjection
 import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonInt
+import me.shirazu.mizar.kit.jsonLong
 import me.shirazu.mizar.kit.get
-import me.shirazu.mizar.kit.intValue
 import me.shirazu.mizar.kit.jsonString
 import me.shirazu.mizar.kit.mergeConversations
 import me.shirazu.mizar.kit.mergeTurns
@@ -99,7 +99,7 @@ internal class ConversationCoordinator(
      * the screen is READY and still has nothing to show, so one more read half a
      * second later is what turns a blank card into a conversation.
      */
-    suspend fun reload(tail: Int = CONVERSATION_FULL_PAGE, afterSeq: Int? = null) {
+    suspend fun reload(tail: Int = CONVERSATION_FULL_PAGE, afterSeq: Long? = null) {
         if (loading) {
             reloadWanted = true
             return
@@ -128,7 +128,7 @@ internal class ConversationCoordinator(
      * be read leaves the transcript alone and says so under the title, while a figures
      * read that failed must not clear the transcript's error or the other way round.
      */
-    suspend fun readOnce(tail: Int = CONVERSATION_FULL_PAGE, afterSeq: Int? = null) {
+    suspend fun readOnce(tail: Int = CONVERSATION_FULL_PAGE, afterSeq: Long? = null) {
         val socket = link() ?: return
         val sessionId = store.state.value.selectedSessionId ?: return
         val started = epoch()
@@ -176,7 +176,7 @@ internal class ConversationCoordinator(
      * @returns false when the host does not know the method, so the caller can fall
      *   back to the three separate calls -- an older plugin must not lose the feature.
      */
-    suspend fun refreshBundle(tail: Int = CONVERSATION_REFRESH_PAGE, afterSeq: Int? = null): Boolean {
+    suspend fun refreshBundle(tail: Int = CONVERSATION_REFRESH_PAGE, afterSeq: Long? = null): Boolean {
         if (!refreshBundleSupported) return false
         val socket = link() ?: return true
         val sessionId = store.state.value.selectedSessionId ?: return true
@@ -189,7 +189,7 @@ internal class ConversationCoordinator(
                         add("maxMessages" to jsonInt(tail))
                         // Absent, not null: a refresh always has a position to ask from,
                         // and `null` would claim the screen holds nothing.
-                        afterSeq?.let { add("afterSeq" to jsonInt(it)) }
+                        afterSeq?.let { add("afterSeq" to jsonLong(it)) }
                     }.toTypedArray(),
                 ),
             )
@@ -238,10 +238,10 @@ internal class ConversationCoordinator(
                 payload(
                     *addressOf(sessionId),
                     "maxMessages" to jsonInt(OLDER_PAGE),
-                    "beforeSeq" to jsonInt(before),
+                    "beforeSeq" to jsonLong(before),
                 ),
             )
-            val reached = page.records.firstNotNullOfOrNull { SessionRecord(it).payload["seq"].intValue() }
+            val reached = page.records.firstNotNullOfOrNull { SessionRecord(it).seq }
             // The host answering with the same cut it was asked from is the host
             // saying "there is nothing above this" -- not a page that moved.
             if (reached == null || reached == before || page.records.isEmpty()) {
@@ -368,7 +368,7 @@ internal class ConversationCoordinator(
         }
         val fresh = Conversation.items(page)
         val freshTurns = Conversation.turns(page)
-        val oldest = page.records.firstNotNullOfOrNull { SessionRecord(it).payload["seq"].intValue() }
+        val oldest = page.records.firstNotNullOfOrNull { SessionRecord(it).seq }
         store.update { current ->
             current.copy(
                 conversation = mergeConversations(current.conversation, fresh),
@@ -449,7 +449,7 @@ internal class ConversationCoordinator(
     private fun payload(vararg members: Pair<String, JsonElement>): JsonObject =
         buildJsonObject { for ((key, value) in members) put(key, value) }
 
-    private fun pagePayload(sessionId: String, tail: Int, afterSeq: Int?): JsonObject =
+    private fun pagePayload(sessionId: String, tail: Int, afterSeq: Long?): JsonObject =
         payload(
             *buildList {
                 addAll(addressOf(sessionId))
@@ -460,7 +460,7 @@ internal class ConversationCoordinator(
                 // answers silence from a ledger of what it already delivered to
                 // this device -- so a cold screen that stayed quiet would be sent
                 // only the records after the last delivery and open empty.
-                add("afterSeq" to (afterSeq?.let { jsonInt(it) } ?: JsonNull))
+                add("afterSeq" to (afterSeq?.let { jsonLong(it) } ?: JsonNull))
             }.toTypedArray(),
         )
 
