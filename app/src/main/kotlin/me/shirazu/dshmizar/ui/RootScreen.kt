@@ -22,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -30,6 +31,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -68,6 +72,10 @@ import me.shirazu.dshmizar.ui.design.RefreshSpinner
 import me.shirazu.dshmizar.ui.design.LocalHapticsEnabled
 import me.shirazu.dshmizar.ui.design.MizarHapticsState
 import me.shirazu.dshmizar.ui.design.Transitions
+import me.shirazu.dshmizar.ui.shell.InterfaceTourAnchorRegistry
+import me.shirazu.dshmizar.ui.shell.InterfaceTourOverlay
+import me.shirazu.dshmizar.ui.shell.LocalInterfaceTourAnchorRegistry
+import me.shirazu.dshmizar.ui.shell.LocalInterfaceTourCoordinator
 import me.shirazu.dshmizar.ui.shell.MizarShell
 import me.shirazu.mizar.kit.PairingUri
 import me.shirazu.mizar.kit.account.AuthUri
@@ -87,6 +95,26 @@ import me.shirazu.mizar.kit.account.AuthUri
 fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Unit) {
     val state by model.state.collectAsState()
     val appPreferences by model.appPreferences.collectAsState()
+    val tour = model.interfaceTour
+    val tourAnchors = remember { InterfaceTourAnchorRegistry() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // The automatic tour only surfaces while the app is actually in front.
+    DisposableEffect(lifecycleOwner, tour) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> tour.setSceneActive(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> tour.setSceneActive(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        tour.setSceneActive(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            tour.setSceneActive(false)
+        }
+    }
 
     // An effect, not an `if` in the composition. Pairing is a side effect that spends
     // a single-use code, and running it inline meant every recomposition between the
@@ -95,6 +123,9 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
     // shape: one handoff, spent once.
     LaunchedEffect(incomingUri) {
         val uri = incomingUri ?: return@LaunchedEffect
+        // An incoming pair/auth/account link owns this launch; do not cover it
+        // with the automatic tour.
+        tour.suppressForExternalRoute()
         if (AuthUri.isAuth(uri)) {
             model.handleAuthUri(uri)
         } else if (uri.startsWith("mizar://account")) {
@@ -111,6 +142,8 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
         LocalHapticsEnabled provides state.hapticsEnabled,
         me.shirazu.dshmizar.ui.design.LocalSlowTypewriter provides state.slowTypewriter,
         LocalAppPreferences provides appPreferences,
+        LocalInterfaceTourCoordinator provides tour,
+        LocalInterfaceTourAnchorRegistry provides tourAnchors,
     ) {
     // The order of the first screens is the gate's whole design: read the stored
     // session, walk the guide, sign in, then let the phases have the window. The
@@ -229,6 +262,11 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
             }
         }
     }
+        // Tour chrome sits above the shell and below every root modal, banner and
+        // the agent-switch cover. It never intercepts touches outside its card.
+        if (stage == me.shirazu.dshmizar.domain.RootFlow.Stage.CONTENT) {
+            InterfaceTourOverlay(tour = tour)
+        }
         // The first-run guide covers everything, including the unpaired screen: a
         // phone holding no pairing code is exactly who it is written for. It is a
         // cover rather than a phase, like the account screen, because it must be

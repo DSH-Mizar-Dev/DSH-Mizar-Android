@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Info
@@ -73,6 +74,7 @@ import me.shirazu.dshmizar.ui.settings.SettingsNote
 import me.shirazu.dshmizar.ui.settings.SettingsPageHeader
 import me.shirazu.dshmizar.ui.settings.SettingsValueRow
 import me.shirazu.dshmizar.ui.settings.ServerSettingsPanel
+import me.shirazu.dshmizar.ui.shell.LocalInterfaceTourCoordinator
 import me.shirazu.dshmizar.ui.settings.copyToClipboard
 import me.shirazu.dshmizar.ui.settings.openUrl
 import me.shirazu.dshmizar.ui.settings.shareArchive
@@ -619,8 +621,10 @@ internal fun AboutSettingsPage(
     onOpenSurveys: (() -> Unit)? = null,
     onBack: () -> Unit,
     onDone: () -> Unit,
+    onReplayInterfaceTour: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val interfaceTour = LocalInterfaceTourCoordinator.current
     val modes = listOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK)
     Column {
         SettingsPageHeader(stringResource(R.string.shell_topic_about), onBack, onDone)
@@ -646,6 +650,17 @@ internal fun AboutSettingsPage(
             title = stringResource(R.string.source_code),
             subtitle = SOURCE_URL,
             onClick = { openUrl(context, SOURCE_URL) },
+        )
+        // The interface tour has its own replay entry and its own persisted state;
+        // it is deliberately separate from the first-run welcome replay below.
+        SettingsActionRow(
+            icon = Icons.Default.Explore,
+            title = stringResource(R.string.interface_tour_settings_row_title),
+            subtitle = stringResource(R.string.interface_tour_settings_row_subtitle),
+            onClick = {
+                onReplayInterfaceTour?.invoke() ?: interfaceTour?.requestReplay()
+                onDone()
+            },
         )
         SettingsActionRow(
             icon = Icons.Default.Replay,

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Parity-close strings: archived read-only notice, model catalog failure, skill engine filter. -->
+<resources>
+    <string name="session_archived_readonly">This session is archived and is now read-only.</string>
+    <string name="model_catalog_load_failed">Could not load the model list</string>
+    <string name="model_catalog_retry">Retry</string>
+    <string name="skill_filter_all">All</string>
+    <string name="skill_filter_empty">No skills match this engine and search.</string>
+    <string name="skill_source_host">Host</string>
+</resources>

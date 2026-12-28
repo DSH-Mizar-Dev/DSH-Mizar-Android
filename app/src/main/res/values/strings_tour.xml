@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the first-use interface tour. Kept in a feature file so the shared
+  strings.xml and other feature catalogues are not edited by this change.
+-->
+<resources>
+    <!-- Settings entry -->
+    <string name="interface_tour_settings_row_title">Interface tour</string>
+    <string name="interface_tour_settings_row_subtitle">Walk through the current controls with step-by-step highlights.</string>
+
+    <!-- Card chrome -->
+    <string name="interface_tour_chapter_navigation">Navigation · Chapter 1 of 2</string>
+    <string name="interface_tour_chapter_conversation">Conversation · Chapter 2 of 2</string>
+    <string name="interface_tour_progress">%1$d of %2$d</string>
+    <string name="interface_tour_previous">Back</string>
+    <string name="interface_tour_skip">Skip tour</string>
+    <string name="interface_tour_next">Next</string>
+    <string name="interface_tour_continue">Continue</string>
+    <string name="interface_tour_done">Done</string>
+    <string name="interface_tour_open_panel">Open panel</string>
+    <string name="interface_tour_waiting_title">Open a session to continue</string>
+    <string name="interface_tour_waiting_message">The conversation chapter starts once a live session is open. Pick one from the session list, or skip the tour.</string>
+
+    <!-- Navigation chapter -->
+    <string name="interface_tour_title_navigation">Move around the workspace</string>
+    <string name="interface_tour_message_navigation_open">This is the workspace and session list. Pick a session here, or close it to return to the conversation.</string>
+    <string name="interface_tour_message_navigation_closed">Tap the menu button to reveal the workspace list and sessions, or swipe right on the conversation card.</string>
+    <string name="interface_tour_title_computer">Choose a computer</string>
+    <string name="interface_tour_message_computer">This name opens the computers and devices available to this phone.</string>
+    <string name="interface_tour_title_agent">Choose an agent</string>
+    <string name="interface_tour_message_agent">This computer serves more than one agent. Switch here to change which set of sessions you are viewing.</string>
+    <string name="interface_tour_title_new">Start something new</string>
+    <string name="interface_tour_message_new">Create a session in a workspace or enter a new directory.</string>
+    <string name="interface_tour_title_settings">Settings live here</string>
+    <string name="interface_tour_message_settings">Open settings for this phone, the connection, notifications and the interface tour.</string>
+
+    <!-- Conversation chapter -->
+    <string name="interface_tour_title_turns">Status and turn index</string>
+    <string name="interface_tour_message_turns_compact">The status surface summarises interactions, goals, plans and Git for this session. Tap the title to open the turn index, or swipe the card left.</string>
+    <string name="interface_tour_message_turns_wide">The status surface summarises interactions, goals, plans and Git for this session. The right column keeps the turn index, files and session info beside the conversation.</string>
+    <string name="interface_tour_title_composer">Write and send</string>
+    <string name="interface_tour_message_composer">Draft here and send with the button at the right end. While a turn runs, the same button stops it.</string>
+    <string name="interface_tour_title_commands_both">Commands and attachments</string>
+    <string name="interface_tour_message_commands_both">Open commands, photos, files and the current agent’s Skills.</string>
+    <string name="interface_tour_title_commands_attach">Add photos or files</string>
+    <string name="interface_tour_message_commands_attach">Add photos or files this computer can attach to the next prompt.</string>
+    <string name="interface_tour_title_commands_skills">Commands and Skills</string>
+    <string name="interface_tour_message_commands_skills">Open commands and the Skills this agent supports.</string>
+    <string name="interface_tour_title_side_panel">Files and session info</string>
+    <string name="interface_tour_message_side_panel_compact">The right panel holds the turn index, session files and session info. Switch pages with the control at the top.</string>
+    <string name="interface_tour_message_side_panel_wide">The right column holds the turn index, session files and session info. Switch pages with the control at the top.</string>
+</resources>

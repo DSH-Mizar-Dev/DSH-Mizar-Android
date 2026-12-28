@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 首次使用界面导览文案，独立于共享 strings.xml 与其他功能文案。 -->
+<resources>
+    <!-- 设置入口 -->
+    <string name="interface_tour_settings_row_title">界面导览</string>
+    <string name="interface_tour_settings_row_subtitle">逐步高亮当前界面上的控件与入口。</string>
+
+    <!-- 卡片框架 -->
+    <string name="interface_tour_chapter_navigation">导航 · 第 1 章，共 2 章</string>
+    <string name="interface_tour_chapter_conversation">对话 · 第 2 章，共 2 章</string>
+    <string name="interface_tour_progress">第 %1$d 步，共 %2$d 步</string>
+    <string name="interface_tour_previous">上一步</string>
+    <string name="interface_tour_skip">跳过导览</string>
+    <string name="interface_tour_next">下一步</string>
+    <string name="interface_tour_continue">继续</string>
+    <string name="interface_tour_done">完成</string>
+    <string name="interface_tour_open_panel">打开右侧栏</string>
+    <string name="interface_tour_waiting_title">打开一个会话继续</string>
+    <string name="interface_tour_waiting_message">打开实时会话后继续对话章节导览。可以从会话列表里选一个，也可以先跳过导览。</string>
+
+    <!-- 导航章节 -->
+    <string name="interface_tour_title_navigation">在工作区里切换</string>
+    <string name="interface_tour_message_navigation_open">这里是工作区与会话列表。点选会话，或收起它回到对话。</string>
+    <string name="interface_tour_message_navigation_closed">点左上角菜单按钮展开工作区与会话列表，也可以在对话卡片上向右滑动。</string>
+    <string name="interface_tour_title_computer">选择电脑与设备</string>
+    <string name="interface_tour_message_computer">点这里在这台手机可用的电脑与设备之间切换。</string>
+    <string name="interface_tour_title_agent">选择 Agent</string>
+    <string name="interface_tour_message_agent">这台电脑提供多个 Agent，在这里切换当前查看的会话集合。</string>
+    <string name="interface_tour_title_new">新建会话与工作区</string>
+    <string name="interface_tour_message_new">在工作区中新建会话，或输入新目录开始。</string>
+    <string name="interface_tour_title_settings">设置在这里</string>
+    <string name="interface_tour_message_settings">在这里打开手机端偏好、连接、通知与界面导览的设置。</string>
+
+    <!-- 对话章节 -->
+    <string name="interface_tour_title_turns">顶部状态面与轮次索引</string>
+    <string name="interface_tour_message_turns_compact">顶部状态面汇总当前会话的交互、目标、计划与 Git。点标题展开轮次索引，也可以在卡片上向左滑动。</string>
+    <string name="interface_tour_message_turns_wide">顶部状态面汇总当前会话的交互、目标、计划与 Git。右侧栏固定显示轮次索引、文件与会话信息。</string>
+    <string name="interface_tour_title_composer">输入舱与发送</string>
+    <string name="interface_tour_message_composer">在这里输入草稿，点右端按钮发送；轮次运行时，同一个按钮会变成停止。</string>
+    <string name="interface_tour_title_commands_both">命令与附件</string>
+    <string name="interface_tour_message_commands_both">打开命令、照片、文件，以及当前 Agent 的 Skill。</string>
+    <string name="interface_tour_title_commands_attach">添加照片或文件</string>
+    <string name="interface_tour_message_commands_attach">添加这台电脑可随下一条消息发送的照片或文件。</string>
+    <string name="interface_tour_title_commands_skills">命令与 Skill</string>
+    <string name="interface_tour_message_commands_skills">打开命令，以及当前 Agent 支持的 Skill。</string>
+    <string name="interface_tour_title_side_panel">右侧文件与信息栏</string>
+    <string name="interface_tour_message_side_panel_compact">右侧栏包含轮次索引、会话文件与会话信息，顶部可切换页面。</string>
+    <string name="interface_tour_message_side_panel_wide">右侧栏包含轮次索引、会话文件与会话信息，顶部可切换页面。</string>
+</resources>

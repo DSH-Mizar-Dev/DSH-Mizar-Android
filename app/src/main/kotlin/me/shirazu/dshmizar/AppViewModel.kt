@@ -20,6 +20,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -69,6 +70,10 @@ import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
 import me.shirazu.dshmizar.domain.HostPromptEnhancement
 import me.shirazu.dshmizar.domain.DelegationRouting
 import me.shirazu.dshmizar.domain.HostToolsCoordinator
+import me.shirazu.dshmizar.domain.InterfaceTourBlocker
+import me.shirazu.dshmizar.domain.InterfaceTourCoordinator
+import me.shirazu.dshmizar.domain.InterfaceTourKeyValue
+import me.shirazu.dshmizar.domain.InterfaceTourStore
 import me.shirazu.dshmizar.domain.PendingDelegationSelection
 import me.shirazu.dshmizar.domain.SessionAttachmentPreview
 import me.shirazu.dshmizar.domain.SessionBackgroundTaskCache
@@ -390,6 +395,8 @@ data class UiState(
     val workspaces: List<WorkspaceRow> = emptyList(),
     val groups: List<WorkspaceGroup> = emptyList(),
     val selectedSessionId: String? = null,
+    /** The open session is archived or an offline cached copy: the screen is read-only. */
+    val selectedSessionArchived: Boolean = false,
     val conversation: List<ConversationItem> = emptyList(),
     val turns: List<ConversationTurn> = emptyList(),
     val oldestSeq: Long? = null,
@@ -398,6 +405,8 @@ data class UiState(
     val stats: SessionStatsFrame? = null,
     val pending: PendingInteractions? = null,
     val modelCatalog: ModelCatalog? = null,
+    /** Why the last model-catalogue read failed; cleared on success or host switch. */
+    val modelCatalogError: String? = null,
     val permissionCatalog: PermissionCatalog? = null,
     val modelChoice: Map<String, ModelSelection> = emptyMap(),
     /** Goal, plan, Git, skills and one-shot rewrite state for the live host. */
@@ -586,6 +595,7 @@ data class UiState(
         workspaces = emptyList(),
         groups = emptyList(),
         selectedSessionId = null,
+        selectedSessionArchived = false,
         conversation = emptyList(),
         turns = emptyList(),
         oldestSeq = null,
@@ -594,6 +604,7 @@ data class UiState(
         stats = null,
         pending = null,
         modelCatalog = null,
+        modelCatalogError = null,
         permissionCatalog = null,
         modelChoice = emptyMap(),
         newSessionModel = null,
@@ -681,6 +692,23 @@ private data class SessionFilesFoldKey(
     val previewCached: Boolean,
 )
 
+/**
+ * Whether selecting [sessionId] opens a read-only page.
+ *
+ * An explicit archived hop keeps the page read-only wherever it came from; an
+ * offline browser is read-only for every cached transcript it opens. No session
+ * selected means nothing is read-only.
+ */
+internal fun resolveSelectedSessionArchived(
+    sessionId: String?,
+    archived: Boolean,
+    offlineBrowser: Boolean,
+): Boolean = sessionId != null && (archived || offlineBrowser)
+
+/** The sentence a failed model catalogue read shows, with a localized fallback. */
+internal fun modelCatalogErrorText(detail: String?, fallback: String): String =
+    detail?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+
 /** Drop the session-scoped P1 integration values when an engine/host scope is replaced. */
 private fun UiState.clearedSessionIntegration(): UiState = copy(
     sessionFiles = SessionFilesSnapshot.EMPTY,
@@ -762,6 +790,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(storedPreferences(preferenceStore, activity))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
+    /**
+     * First-use interface tour. Persisted separately from the onboarding guide;
+     * shell readiness and capabilities are fed from MizarShell/RootScreen.
+     */
+    private val interfaceTourStore = InterfaceTourStore(
+        SharedPreferencesInterfaceTourKeyValue(application),
+    )
+    val interfaceTour = InterfaceTourCoordinator(interfaceTourStore)
+
     /** What the domain coordinators read and write app state through. */
     private val store = FlowStateStore(_state)
 
@@ -817,6 +854,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val workspacePaths: Set<String>,
         val workspaces: List<WorkspaceRow>,
         val selectedSessionId: String?,
+        val selectedSessionArchived: Boolean,
+        val selectedSessionArchivedRequested: Boolean,
         val conversation: List<ConversationItem>,
         val turns: List<ConversationTurn>,
         val oldestSeq: Long?,
@@ -919,6 +958,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A Remote-delegation hop waiting for a host/engine switch to finish before selecting. */
     private var pendingDelegation: PendingDelegationSelection? = null
+
+    /**
+     * Whether the open session was explicitly opened as archived (rather than only
+     * read-only because the browser is offline). A reconnect clears the latter but
+     * never makes an archived session writable.
+     */
+    private var selectedSessionArchivedRequested: Boolean = false
 
     // ── conversation prefetch ────────────────────────────────────────────────
     //
@@ -2301,6 +2347,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val previous = ownership.current
         val generation = ownership.invalidate()
         stopWatchers()
+        modelCatalogJob?.cancel()
+        modelCatalogJob = null
+        permissionCatalogJob?.cancel()
+        permissionCatalogJob = null
         ownership.release(previous)
         hostTools.onDisconnected()
         gitDetail.onDisconnected()
@@ -2373,6 +2423,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     workspaces = emptyList(),
                     groups = emptyList(),
                     selectedSessionId = null,
+                    selectedSessionArchived = false,
                     conversation = emptyList(),
                     turns = emptyList(),
                     stats = null,
@@ -2745,6 +2796,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         ownership.adopt(candidate)
         _state.update {
+            val clearOfflineReadOnly = it.offlineBrowser &&
+                it.selectedSessionArchived &&
+                !selectedSessionArchivedRequested
             it.copy(
                 host = host,
                 phase = plan.phase,
@@ -2753,6 +2807,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 needsPairing = false,
                 pairingStage = plan.pairingStage,
                 offlineBrowser = false,
+                selectedSessionArchived = if (clearOfflineReadOnly) false else it.selectedSessionArchived,
                 seenAt = activity.seenAt(host.storageKey),
                 isLocalNetwork = endpoint is MizarConnection.Endpoint.Direct,
                 connectedAtMillis = System.currentTimeMillis(),
@@ -3138,11 +3193,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             is RemoteDelegationDecision.SelectSession -> {
                 pendingDelegation = null
                 _state.update { it.copy(delegationNotice = null) }
-                if (decision.archived && ownership.current == null) {
-                    // Archived and offline: the cached transcript is read-only.
+                val offline = ownership.current == null
+                if (offline) {
+                    // Offline: the cached transcript is read-only.
                     _state.update { it.copy(offlineBrowser = true) }
                 }
-                selectSession(decision.sessionId)
+                selectSession(
+                    decision.sessionId,
+                    archived = decision.archived || offline,
+                )
             }
 
             is RemoteDelegationDecision.SwitchEngine -> {
@@ -3154,7 +3213,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 if (target == effectiveTarget()) {
                     pendingDelegation = null
                     _state.update { it.copy(delegationNotice = null) }
-                    selectSession(decision.sessionId)
+                    selectSession(
+                        decision.sessionId,
+                        archived = decision.archived || ownership.current == null,
+                    )
                     return
                 }
                 if (current.localAgentActive) {
@@ -3260,11 +3322,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        if (pending.archived && ownership.current == null) {
+        val offline = ownership.current == null
+        if (offline) {
             _state.update { it.copy(offlineBrowser = true) }
         }
         pendingDelegation = null
-        selectSession(pending.sessionId)
+        selectSession(pending.sessionId, archived = pending.archived || offline)
     }
 
     private fun openDelegationOfflineCache(
@@ -3332,7 +3395,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 offlineBrowser = true,
             )
             browsingOfflineAgent = true
-            selectSession(sessionId)
+            selectSession(sessionId, archived = true)
             showDelegationNotice(RemoteDelegationPortal.offlineCacheNotice(hostName))
         }
     }
@@ -4353,6 +4416,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             workspacePaths = current.workspacePaths,
             workspaces = current.workspaces,
             selectedSessionId = current.selectedSessionId,
+            selectedSessionArchived = current.selectedSessionArchived,
+            selectedSessionArchivedRequested = selectedSessionArchivedRequested,
             conversation = current.conversation,
             turns = current.turns,
             oldestSeq = current.oldestSeq,
@@ -4381,6 +4446,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         directoryReady = origin.directoryReady
         browsingOfflineAgent = origin.browsingOffline
         lastOnlineEngine = origin.lastOnlineEngine
+        selectedSessionArchivedRequested = origin.selectedSessionArchivedRequested
         _state.update { current ->
             current.copy(
                 host = origin.host,
@@ -4395,6 +4461,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 workspaces = origin.workspaces,
                 groups = emptyList(),
                 selectedSessionId = origin.selectedSessionId,
+                selectedSessionArchived = origin.selectedSessionArchived,
                 conversation = origin.conversation,
                 turns = origin.turns,
                 oldestSeq = origin.oldestSeq,
@@ -4408,6 +4475,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 newestSeq = origin.newestSeq,
                 pending = null,
                 modelCatalog = null,
+                modelCatalogError = null,
                 permissionCatalog = null,
                 modelChoice = emptyMap(),
                 newSessionModel = null,
@@ -4454,6 +4522,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 host = host,
                 phase = phase,
                 offlineBrowser = offlineBrowser,
+                selectedSessionArchived = false,
+                modelCatalogError = null,
                 sessions = directory.sessions,
                 titles = directory.titles,
                 workspacePaths = directory.workspacePaths.toSet(),
@@ -4537,12 +4607,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         reconnect.cancel()
         resetEngineScopedRuntime()
         invalidateConnectionScope(unregisterPush = account)
+        selectedSessionArchivedRequested = false
         _state.update { current ->
             AgentSwitchPolicy.clearedForEngineChange(current, normalized).copy(
                 host = record,
                 phase = Phase.CONNECTING,
                 problem = null,
                 offlineBrowser = false,
+                selectedSessionArchived = false,
+                modelCatalogError = null,
             ).clearedSessionIntegration()
         }
         directoryReady = false
@@ -4715,9 +4788,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         backgroundTasksJob?.cancel()
         backgroundTasksJob = null
         gitDetail.sessionChanged()
+        selectedSessionArchivedRequested = false
         _state.update {
             it.copy(
                 selectedSessionId = null,
+                selectedSessionArchived = false,
                 conversation = emptyList(),
                 turns = emptyList(),
                 stats = null,
@@ -5123,7 +5198,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // pairing, and clearing the app's data is what forgetting it means.
 
     private val localAgent: me.shirazu.dshmizar.localagent.LocalAgentHost by lazy {
-        me.shirazu.dshmizar.localagent.LocalAgentHost(getApplication(), appVersion, deviceModel)
+        me.shirazu.dshmizar.localagent.LocalAgentHost(
+            getApplication(),
+            appVersion,
+            deviceModel,
+            locale = me.shirazu.mizar.kit.MizarClientLocale.wireCode(
+                Locale.getDefault().toLanguageTag(),
+            ),
+        )
     }
 
     /** Open a short-lived settings connection to the local model configuration. */
@@ -5261,6 +5343,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     localAgentActive = false,
                     pending = null,
                     selectedSessionId = null,
+                    selectedSessionArchived = false,
                     sessions = emptyList(),
                     groups = emptyList(),
                     conversation = emptyList(),
@@ -5295,6 +5378,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         selectedSessionId = null,
+                        selectedSessionArchived = false,
                         sessions = emptyList(),
                         groups = emptyList(),
                         conversation = emptyList(),
@@ -5423,7 +5507,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * put down and picked up constantly, and re-walking list → workspace → row each
      * time is the cost of not having it.
      */
-    fun selectSession(sessionId: String?) {
+    fun selectSession(sessionId: String?, archived: Boolean = false) {
+        selectedSessionArchivedRequested = sessionId != null && archived
         val hostKey = _state.value.host?.storageKey
         if (hostKey != null) {
             activity.rememberLastSession(hostKey, sessionId)
@@ -5439,6 +5524,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 selectedSessionId = sessionId,
+                selectedSessionArchived = resolveSelectedSessionArchived(
+                    sessionId = sessionId,
+                    archived = selectedSessionArchivedRequested,
+                    offlineBrowser = it.offlineBrowser,
+                ),
                 conversation = emptyList(),
                 turns = emptyList(),
                 stats = null,
@@ -5609,13 +5699,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
+    /** An archived/offline read-only session refuses every write path from the UI or outside it. */
+    private fun selectedSessionIsReadOnly(): Boolean = _state.value.selectedSessionArchived
+
     fun sendPrompt(text: String) {
+        if (selectedSessionIsReadOnly()) return
         hostTools.cancelEnhancement()
         prompts.send(text, steer = shouldSteer())
     }
 
     /** Submit the open field, keeping text on the phone while a turn is running. */
     fun submitComposer(running: Boolean) {
+        if (selectedSessionIsReadOnly()) return
         hostTools.cancelEnhancement()
         composerInput.submit(
             running = running,
@@ -5626,6 +5721,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Send the one held prompt now. A running turn receives it as steer. */
     fun sendPendingComposer(running: Boolean) {
+        if (selectedSessionIsReadOnly()) return
         hostTools.cancelEnhancement()
         composerInput.sendPending(running)
     }
@@ -5642,6 +5738,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun showComposerNotice(notice: ComposerNotice) = composerInput.showNotice(notice)
 
     fun beginComposerDictation() {
+        if (selectedSessionIsReadOnly()) return
         if (!appPreferences.value.holdToDictateEnabled) return
         val composer = _state.value.composer
         dictation.begin(composer.selectionStart, composer.selectionEnd)
@@ -5660,6 +5757,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * the state channel (`compacting`, then a terminal state), not from this result.
      */
     fun compactSession() {
+        if (selectedSessionIsReadOnly()) return
         val sessionId = _state.value.selectedSessionId ?: return
         val socket = ownership.current ?: return
         viewModelScope.launch {
@@ -5680,6 +5778,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      *   the host validates that the boundary exists and is complete.
      */
     fun forkSession(atSeq: Long) {
+        if (selectedSessionIsReadOnly()) return
         val sessionId = _state.value.selectedSessionId ?: return
         val socket = ownership.current ?: return
         viewModelScope.launch {
@@ -5720,16 +5819,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pixelHeight: Int? = null,
         displayFile: File? = null,
         thumbnailFile: File? = null,
-    ) = attachments.add(
-        file = file,
-        name = name,
-        kind = kind,
-        mediaType = mediaType,
-        pixelWidth = pixelWidth,
-        pixelHeight = pixelHeight,
-        displayFile = displayFile,
-        thumbnailFile = thumbnailFile,
-    )
+    ) {
+        if (selectedSessionIsReadOnly()) return
+        attachments.add(
+            file = file,
+            name = name,
+            kind = kind,
+            mediaType = mediaType,
+            pixelWidth = pixelWidth,
+            pixelHeight = pixelHeight,
+            displayFile = displayFile,
+            thumbnailFile = thumbnailFile,
+        )
+    }
 
     /** Drop one staged attachment, and its local copy. */
     fun removeAttachment(key: String) = attachments.remove(key)
@@ -6017,11 +6119,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun refreshInteractionsNow(): Boolean = interactions.refreshNow()
 
-    fun answerApproval(requestId: String, outcome: ApprovalOutcome) =
+    fun answerApproval(requestId: String, outcome: ApprovalOutcome) {
+        if (selectedSessionIsReadOnly()) return
         interactions.answerApproval(requestId, outcome)
+    }
 
-    fun answerQuestions(callId: String, answers: List<QuestionAnswer>) =
+    fun answerQuestions(callId: String, answers: List<QuestionAnswer>) {
+        if (selectedSessionIsReadOnly()) return
         interactions.answerQuestions(callId, answers)
+    }
 
     // ── host tools ──────────────────────────────────────────────────────────
     //
@@ -6152,6 +6258,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         intent: HostPromptEnhanceIntent,
         source: ComposerEnhancementSource,
     ) {
+        if (selectedSessionIsReadOnly()) return
         if (source == ComposerEnhancementSource.HOST) {
             hostTools.enhancePrompt(draft, intent)
             return
@@ -6303,14 +6410,71 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         link = { ownership.current?.let { socket -> SocketSettingsLink(socket) } },
     )
 
+    private var modelCatalogJob: Job? = null
+    private var permissionCatalogJob: Job? = null
+
     /**
      * Read the catalogs, once unless asked again.
      *
      * The host's list of models changes when it is reconfigured, and a phone that
      * cached the old one for the life of the process would offer a model that no
      * longer exists. `force` is what the reconnect path passes.
+     *
+     * A failed model read is recorded beside the catalogue instead of being
+     * swallowed: the picker must stop pretending to load and name the failure, and
+     * only an explicit retry (or a reconnect/host switch) asks again.
      */
-    fun loadCatalogs(force: Boolean = false) = settings.loadCatalogs(force)
+    fun loadCatalogs(force: Boolean = false) {
+        val socket = ownership.current ?: return
+        val requestEpoch = ownership.currentEpoch
+        val current = _state.value
+        val loadModel = force ||
+            (current.modelCatalog == null && current.modelCatalogError == null)
+        if (loadModel && (force || modelCatalogJob?.isActive != true)) {
+            modelCatalogJob?.cancel()
+            if (force && current.modelCatalogError != null) {
+                _state.update { it.copy(modelCatalogError = null) }
+            }
+            modelCatalogJob = viewModelScope.launch {
+                val result = runCatching { socket.call<ModelCatalog>("model.catalog") }
+                if (ownership.currentEpoch != requestEpoch) return@launch
+                result.onSuccess { catalog ->
+                    _state.update { it.copy(modelCatalog = catalog, modelCatalogError = null) }
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    val fallback = getApplication<Application>().getString(R.string.model_catalog_load_failed)
+                    val detail = runCatching { messageOf(error, addressOf()) }.getOrNull()
+                    val message = modelCatalogErrorText(detail, fallback)
+                    _state.update { latest ->
+                        if (latest.modelCatalog != null) latest
+                        else latest.copy(modelCatalogError = message)
+                    }
+                }
+            }
+        }
+        val loadPermission = force || current.permissionCatalog == null
+        if (loadPermission && (force || permissionCatalogJob?.isActive != true)) {
+            permissionCatalogJob?.cancel()
+            permissionCatalogJob = viewModelScope.launch {
+                val result = runCatching { socket.call<PermissionCatalog>("permissions.catalog") }
+                if (ownership.currentEpoch != requestEpoch) return@launch
+                result.onSuccess { catalog ->
+                    _state.update { it.copy(permissionCatalog = catalog) }
+                }
+            }
+        }
+    }
+
+    /** Forget the failed model read and ask the connected host again. */
+    fun retryModelCatalog() {
+        if (ownership.current == null) return
+        modelCatalogJob?.cancel()
+        modelCatalogJob = null
+        if (_state.value.modelCatalogError != null) {
+            _state.update { it.copy(modelCatalogError = null) }
+        }
+        loadCatalogs(force = true)
+    }
 
     /**
      * Fold a stats frame into what is on screen.
@@ -6321,7 +6485,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyStats(fresh: SessionStatsFrame?) = settings.applyStats(fresh)
 
     /** Choose the model for the session on screen. */
-    fun setModel(selection: ModelSelection) = settings.setModel(selection)
+    fun setModel(selection: ModelSelection) {
+        if (selectedSessionIsReadOnly()) return
+        settings.setModel(selection)
+    }
 
     fun setHomeModel(selection: ModelSelection) = settings.setHomeModel(selection)
 
@@ -6330,7 +6497,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settings.applyToNewSession(SocketSettingsLink(socket), sessionId)
 
     /** Change the session's permission preset. */
-    fun setPermission(preset: String) = settings.setPermission(preset)
+    fun setPermission(preset: String) {
+        if (selectedSessionIsReadOnly()) return
+        settings.setPermission(preset)
+    }
 
     // ── push ────────────────────────────────────────────────────────────────
 
@@ -6379,6 +6549,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sessionId: String?,
         onAccepted: suspend () -> Boolean = { true },
     ) {
+        // A notification tap is an external route: the automatic tour waits for
+        // the next ordinary launch instead of covering the requested session.
+        interfaceTour.suppressForExternalRoute()
         reconnect.cancel()
         viewModelScope.launch {
             val host = loadScopedHosts().singleOrNull { it.pushIdentity() == identity } ?: return@launch
@@ -6392,12 +6565,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         host = host,
                         phase = Phase.CONNECTING,
                         selectedSessionId = null,
+                        selectedSessionArchived = false,
                         sessions = emptyList(),
                         groups = emptyList(),
                         titles = emptyMap(),
                         conversation = emptyList(),
                         turns = emptyList(),
                         stats = null,
+                        modelCatalog = null,
+                        modelCatalogError = null,
+                        permissionCatalog = null,
                         problem = null,
                         pendingNameHostId = null,
                     )
@@ -7059,6 +7236,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     internal val surveysCoordinator: SurveyCoordinator get() = surveys
 
     init {
+        // Pages owned by root-level state suspend the tour; local Compose popovers
+        // report their own blockers through LocalInterfaceTourCoordinator.
+        viewModelScope.launch {
+            combine(store.state, surveys.state) { state, survey -> state to survey }
+                .collect { (state, survey) ->
+                    interfaceTour.setBlocker(InterfaceTourBlocker.ONBOARDING, state.onboardingOpen)
+                    interfaceTour.setBlocker(
+                        InterfaceTourBlocker.PREVIEW,
+                        state.filePreview.open || state.previewDiffOpen,
+                    )
+                    interfaceTour.setBlocker(
+                        InterfaceTourBlocker.PENDING_DIALOG,
+                        state.pendingNameHostId != null ||
+                            state.account.screenOpen ||
+                            state.account.redeemOpen ||
+                            survey.open,
+                    )
+                    interfaceTour.setBlocker(
+                        InterfaceTourBlocker.AGENT_SWITCH_LOADING,
+                        state.agentSwitch != null,
+                    )
+                }
+        }
         // Keep the session files page folded whenever the open session's turns,
         // narrative, workspace Git paths, host or active preview cache change.
         viewModelScope.launch {
@@ -7151,5 +7351,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         /** How much the round trip has to move before the notice is worth rewriting. */
         const val LATENCY_NOTICE_STEP_MILLIS = 20L
 
+    }
+}
+
+/**
+ * SharedPreferences adapter for the pure [InterfaceTourKeyValue] seam.
+ * Malformed stored types read as absent rather than crashing launch.
+ */
+private class SharedPreferencesInterfaceTourKeyValue(application: Application) : InterfaceTourKeyValue {
+    private val prefs = application.getSharedPreferences("mizar-interface-tour", android.content.Context.MODE_PRIVATE)
+
+    override fun getBoolean(key: String, default: Boolean): Boolean =
+        runCatching { prefs.getBoolean(key, default) }.getOrDefault(default)
+
+    override fun getString(key: String): String? =
+        runCatching { prefs.getString(key, null) }.getOrNull()
+
+    override fun putBoolean(key: String, value: Boolean) {
+        prefs.edit().putBoolean(key, value).apply()
+    }
+
+    override fun putString(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+
+    override fun remove(key: String) {
+        prefs.edit().remove(key).apply()
     }
 }

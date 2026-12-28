@@ -21,12 +21,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,7 +53,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.AppViewModel
+import me.shirazu.dshmizar.Phase
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.HostFeatureSupport
+import me.shirazu.dshmizar.domain.InterfaceTourAnchor
+import me.shirazu.dshmizar.domain.InterfaceTourContext
+import me.shirazu.dshmizar.domain.InterfaceTourDrawer
 import me.shirazu.dshmizar.ui.LocalAppPreferences
 import me.shirazu.dshmizar.ui.LocalMizarDark
 import me.shirazu.dshmizar.ui.MizarColors
@@ -96,6 +106,14 @@ fun MizarShell(model: AppViewModel, state: UiState) {
         )
     }
     var placed by remember { mutableStateOf(false) }
+
+    // The shell is the interface tour's host: only a live READY connection with
+    // the shell mounted counts as ready, and unmounting clears the flag.
+    val hostReady = state.phase == Phase.READY && !state.offlineBrowser
+    LaunchedEffect(hostReady) { model.interfaceTour.setHostReady(hostReady) }
+    DisposableEffect(Unit) {
+        onDispose { model.interfaceTour.setHostReady(false) }
+    }
 
     // The conversation's list belongs to the shell now, not to the screen: the turn
     // index scrolls it, and the turn it scrolled to has to be findable -- so the index
@@ -165,6 +183,8 @@ fun MizarShell(model: AppViewModel, state: UiState) {
         val indexWidthPx = with(density) { indexWidth.toPx() }
 
         val p = shell.progress.value
+        val shellSettledAt = shell.settledAt
+        val shellDragging = shell.isDragging
         // One number, two drawers: only one of these is ever non-zero, which is what
         // keeps the card from being pushed by both at once.
         val sidebarReveal = p.coerceIn(0f, 1f)
@@ -178,6 +198,55 @@ fun MizarShell(model: AppViewModel, state: UiState) {
         // its own beside the conversation, the way the iPad keeps it. The sidebar
         // stays a drawer whatever the width.
         val wide = maxWidth >= 600.dp
+
+        // Tour drawer requests: open the sidebar for navigation steps, the right
+        // plane for the side-panel step, and close what the tour opened when leaving.
+        val wideNow by rememberUpdatedState(wide)
+        LaunchedEffect(shell) {
+            model.interfaceTour.state
+                .map { it.drawerRequest }
+                .distinctUntilChanged()
+                .collect { request ->
+                    when (request?.destination) {
+                        InterfaceTourDrawer.LEADING ->
+                            if (!shell.settledOpen) shell.open()
+                        InterfaceTourDrawer.TRAILING ->
+                            if (!wideNow && !shell.settledIndex) shell.openIndex()
+                        InterfaceTourDrawer.CLOSED ->
+                            if (shell.settledAt != 0f) shell.close()
+                        null -> Unit
+                    }
+                }
+        }
+
+        // Report capability + measured layout state to the tour. The coordinator
+        // ignores repeated equal contexts, so this is cheap on every recomposition.
+        SideEffect {
+            model.interfaceTour.updateContext(
+                InterfaceTourContext(
+                    liveSessionSelected = state.phase == Phase.READY &&
+                        state.selectedSessionId != null &&
+                        !state.selectedSessionArchived &&
+                        !state.offlineBrowser,
+                    isConnected = state.phase == Phase.READY && state.host != null,
+                    hasComputerAlternative = state.hosts.size > 1,
+                    hasAgentAlternative = state.agentCatalog.showsPicker,
+                    newSessionAvailable = state.phase == Phase.READY && !state.offlineBrowser,
+                    canAttach = state.phase == Phase.READY &&
+                        state.advancedFeaturesUnlocked &&
+                        state.hostTools.connected,
+                    canUseSkills = state.phase == Phase.READY &&
+                        state.hostTools.connected &&
+                        state.hostTools.skillSupport == HostFeatureSupport.SUPPORTED &&
+                        state.hostTools.skills?.skills?.isNotEmpty() == true,
+                    hasTurns = state.turns.isNotEmpty() || state.conversation.isNotEmpty(),
+                    leadingVisible = shellSettledAt > 0.5f,
+                    trailingVisible = wide || shellSettledAt < -0.5f,
+                    compact = !wide,
+                    drawersMoving = shellDragging,
+                ),
+            )
+        }
 
         // The sidebar comes forward as the card leaves: a little travel and a little
         // light, so the two read as layers rather than as one strip sliding sideways.
@@ -251,6 +320,7 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                     page = shell.sidePage,
                     onPage = { shell.openSide(it) },
                     state = state,
+                    modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.SIDE_PANEL),
                     preview = state.filePreview,
                     now = System.currentTimeMillis(),
                     onScreen = onScreenTurns,
@@ -326,7 +396,8 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                         // A wide screen has no index drawer: the column is a groove
                         // beside the card, so its depth is fixed rather than tied to
                         // a reveal value.
-                        .drawBehind { columnDepth(dark) },
+                        .drawBehind { columnDepth(dark) }
+                        .interfaceTourAnchor(InterfaceTourAnchor.SIDE_PANEL),
                 ) {
                     WideSidePlane(
                         state = state,

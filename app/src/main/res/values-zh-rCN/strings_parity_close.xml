@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Parity-close strings: archived read-only notice, model catalog failure, skill engine filter. -->
+<resources>
+    <string name="session_archived_readonly">该会话已归档，目前只读</string>
+    <string name="model_catalog_load_failed">无法读取模型列表</string>
+    <string name="model_catalog_retry">重试</string>
+    <string name="skill_filter_all">全部</string>
+    <string name="skill_filter_empty">没有符合当前引擎和搜索的技能。</string>
+    <string name="skill_source_host">宿主</string>
+</resources>

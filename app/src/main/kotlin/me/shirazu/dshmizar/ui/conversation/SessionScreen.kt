@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -72,9 +73,13 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,6 +93,9 @@ import me.shirazu.dshmizar.FilePreviewPolicy
 import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.InterfaceTourAnchor
+import me.shirazu.dshmizar.domain.InterfaceTourBlocker
+import me.shirazu.dshmizar.domain.LiveTurnView
 import me.shirazu.dshmizar.domain.SessionAttachmentPreview
 import me.shirazu.dshmizar.stageAttachment
 import me.shirazu.dshmizar.ui.LocalAppPreferences
@@ -98,11 +106,18 @@ import me.shirazu.dshmizar.ui.design.GlassCircleLabel
 import me.shirazu.dshmizar.ui.design.Motion
 import me.shirazu.dshmizar.ui.design.NumericText
 import me.shirazu.dshmizar.ui.design.PopoverSize
+import me.shirazu.dshmizar.ui.design.Radius
 import me.shirazu.dshmizar.ui.design.Transitions
 import me.shirazu.dshmizar.ui.design.glassCapsule
+import me.shirazu.dshmizar.ui.design.glassCard
 import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
+import me.shirazu.dshmizar.ui.shell.ReportInterfaceTourBlocker
+import me.shirazu.dshmizar.ui.shell.interfaceTourAnchor
 import me.shirazu.mizar.kit.ConversationItem
+import me.shirazu.mizar.kit.ConversationTurn
+import me.shirazu.mizar.kit.NarrativeFlow
+import me.shirazu.mizar.kit.NarrativeState
 import me.shirazu.mizar.kit.WorkspaceGitFileDiff
 
 /**
@@ -227,6 +242,7 @@ fun SessionScreen(
     var composerFocused by remember { mutableStateOf(false) }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
     var showingPermissions by remember { mutableStateOf(false) }
+    ReportInterfaceTourBlocker(InterfaceTourBlocker.SESSION_POPOVER, showingPermissions)
     // The host sends subagent rows with the ordinary session list; the sidebar hides
     // them, but this conversation's children are exactly what the panel shows.
     val subagents = state.sessions.filter {
@@ -449,7 +465,14 @@ fun SessionScreen(
     val recent = isRecent(newestAt, System.currentTimeMillis())
     val lastTurn = state.turns.lastOrNull()
     val inFlight = lastTurn != null && (lastTurn.isRunning || lastTurn.isPending) && (sessionRunning || recent)
-    val running = sessionRunning || inFlight
+    val running = ComposerRunState.isRunning(
+        sessionRunning = sessionRunning,
+        lastTurn = lastTurn,
+        recent = recent,
+        liveTurn = liveTurn,
+        narrative = state.narrative,
+        selectedSessionId = state.selectedSessionId,
+    )
     // Whether the newest turn's section -- where the transcript draws its own twin
     // star and shimmer -- is laid out in the viewport.
     val runningTurnId = lastTurn?.takeIf { inFlight || it.isRunning }?.id
@@ -507,6 +530,7 @@ fun SessionScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .interfaceTourAnchor(InterfaceTourAnchor.TURN_INDEX_TOGGLE)
                             .clickable(onClick = onOpenIndex),
                     ) {
                         Text(
@@ -521,10 +545,12 @@ fun SessionScreen(
                 navigationIcon = {
                     // The shell's toggle: the list is a card underneath, not a
                     // screen behind, so this opens the sidebar rather than popping.
-                    GlassCircleLabel(size = 38.dp, onClick = onOpenSidebar) {
-                        // Scrubbed by the drawer itself: three lines at rest, an
-                        // arrow back once the sidebar is out.
-                        me.shirazu.dshmizar.ui.design.SidebarGlyph(stringResource(R.string.show_sidebar))
+                    Box(modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.SIDEBAR_TOGGLE)) {
+                        GlassCircleLabel(size = 38.dp, onClick = onOpenSidebar) {
+                            // Scrubbed by the drawer itself: three lines at rest, an
+                            // arrow back once the sidebar is out.
+                            me.shirazu.dshmizar.ui.design.SidebarGlyph(stringResource(R.string.show_sidebar))
+                        }
                     }
                 },
                 actions = {
@@ -569,29 +595,31 @@ fun SessionScreen(
                                 )
                             }
                         }
-                        Box {
-                            GlassCircleLabel(size = 38.dp, onClick = { showingPermissions = true }) {
-                                Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = stringResource(R.string.permissions),
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                            AnchoredPopover(
-                                expanded = showingPermissions,
-                                onDismiss = { showingPermissions = false },
-                                title = stringResource(R.string.permissions),
-                                width = PopoverSize.COMPACT_WIDTH,
-                                maxHeight = PopoverSize.COMPACT_HEIGHT,
-                            ) {
-                                PermissionContent(
-                                    catalog = state.permissionCatalog,
-                                    inForce = state.stats?.permissionPreset,
-                                    onChoose = { preset ->
-                                        showingPermissions = false
-                                        model.setPermission(preset)
-                                    },
-                                )
+                        if (!state.selectedSessionArchived) {
+                            Box {
+                                GlassCircleLabel(size = 38.dp, onClick = { showingPermissions = true }) {
+                                    Icon(
+                                        Icons.Default.Lock,
+                                        contentDescription = stringResource(R.string.permissions),
+                                        modifier = Modifier.size(19.dp),
+                                    )
+                                }
+                                AnchoredPopover(
+                                    expanded = showingPermissions,
+                                    onDismiss = { showingPermissions = false },
+                                    title = stringResource(R.string.permissions),
+                                    width = PopoverSize.COMPACT_WIDTH,
+                                    maxHeight = PopoverSize.COMPACT_HEIGHT,
+                                ) {
+                                    PermissionContent(
+                                        catalog = state.permissionCatalog,
+                                        inForce = state.stats?.permissionPreset,
+                                        onChoose = { preset ->
+                                            showingPermissions = false
+                                            model.setPermission(preset)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -659,93 +687,98 @@ fun SessionScreen(
                         onClose = { model.toggleActivity() },
                     )
                 }
-                InteractionsDock(
-                    pending = state.pending,
-                    titles = state.titles,
-                    selectedSessionId = state.selectedSessionId,
-                    composerFocused = composerFocused,
-                    onExpand = { focusManager.clearFocus() },
-                    onApproval = { id, outcome -> model.answerApproval(id, outcome) },
-                    onQuestions = { callId, answers -> model.answerQuestions(callId, answers) },
-                )
-                if (state.advancedFeaturesUnlocked) {
-                    AttachmentBar(
-                        attachments = state.attachments,
-                        onRemove = { key -> model.removeAttachment(key) },
+                if (state.selectedSessionArchived) {
+                    HistoricalSessionNotice()
+                } else {
+                    InteractionsDock(
+                        pending = state.pending,
+                        titles = state.titles,
+                        selectedSessionId = state.selectedSessionId,
+                        composerFocused = composerFocused,
+                        onExpand = { focusManager.clearFocus() },
+                        onApproval = { id, outcome -> model.answerApproval(id, outcome) },
+                        onQuestions = { callId, answers -> model.answerQuestions(callId, answers) },
+                    )
+                    if (state.advancedFeaturesUnlocked) {
+                        AttachmentBar(
+                            attachments = state.attachments,
+                            onRemove = { key -> model.removeAttachment(key) },
+                        )
+                    }
+                    Composer(
+                        state = state,
+                        input = state.composer,
+                        onDraft = { text, selection ->
+                            model.onComposerDraftChanged(
+                                text,
+                                selectionStart = selection.start,
+                                selectionEnd = selection.end,
+                            )
+                        },
+                        running = running,
+                        hasAttachments = state.attachments.any { it.readyId != null },
+                        // Same gate the bar used to carry: attachments are a paid feature
+                        // off the local network, and a target that cannot work should not
+                        // be offered.
+                        attachmentsEnabled = state.advancedFeaturesUnlocked,
+                        onPickPhoto = { photoPicker.launch("image/*") },
+                        onPickFile = { filePicker.launch("*/*") },
+                        onChooseModel = { selection -> model.setModel(selection) },
+                        onRetryModelCatalog = { model.retryModelCatalog() },
+                        onEnhancePrompt = { source, intent ->
+                            model.enhancePrompt(state.composer.draft, intent, source)
+                        },
+                        onCancelEnhancement = { model.cancelComposerEnhancement() },
+                        onDownloadLocalEnhancement = { model.downloadComposerEnhancement() },
+                        onPendingSend = { model.sendPendingComposer(running) },
+                        onPendingReturn = { model.returnPendingComposer() },
+                        onPendingDelete = { model.deletePendingComposer() },
+                        onDismissNotice = { model.dismissComposerNotice() },
+                        onDictationStart = {
+                            when {
+                                !model.composerDictationSupported() ->
+                                    model.showComposerNotice(ComposerNotice.DICTATION_UNAVAILABLE)
+
+                                ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO,
+                                ) != PackageManager.PERMISSION_GRANTED -> {
+                                    model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
+                                    dictationPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+
+                                else -> model.beginComposerDictation()
+                            }
+                        },
+                        onDictationEnd = { model.endComposerDictation() },
+                        dictationSupported = Build.VERSION.SDK_INT >= 31 &&
+                            appPreferences.holdToDictateEnabled,
+                        // Compacting is a session command, not a paid feature; a running
+                        // turn is the only thing that makes it meaningless.
+                        onCompactContext = { model.compactSession() },
+                        compactContextEnabled = !state.busy && state.selectedSessionId != null,
+                        onCommand = { slash ->
+                            // Into the draft: the operator finishes the sentence.
+                            val current = state.composer.draft
+                            val next = if (current.isBlank()) "$slash " else "$current $slash "
+                            model.onComposerDraftChanged(next, next.length, next.length)
+                        },
+                        onSend = {
+                            val text = state.composer.draft
+                            val from = ComposerGeometry.fieldBounds
+                            if (!reduceMotion && from != null && atBottom) {
+                                flight = FlightSpec(text, from, System.nanoTime())
+                            }
+                            model.submitComposer(running)
+                        },
+                        onStop = { model.cancelTurn() },
+                        // Alcor goes round the stop button only while it is the one
+                        // running mark in view: not under the drawer, and not while the
+                        // transcript's own twin star is on screen.
+                        orbit = running && !drawerOpen && !runningOnScreen,
+                        onFocusChanged = { composerFocused = it },
                     )
                 }
-                Composer(
-                    state = state,
-                    input = state.composer,
-                    onDraft = { text, selection ->
-                        model.onComposerDraftChanged(
-                            text,
-                            selectionStart = selection.start,
-                            selectionEnd = selection.end,
-                        )
-                    },
-                    running = running,
-                    hasAttachments = state.attachments.any { it.readyId != null },
-                    // Same gate the bar used to carry: attachments are a paid feature
-                    // off the local network, and a target that cannot work should not
-                    // be offered.
-                    attachmentsEnabled = state.advancedFeaturesUnlocked,
-                    onPickPhoto = { photoPicker.launch("image/*") },
-                    onPickFile = { filePicker.launch("*/*") },
-                    onChooseModel = { selection -> model.setModel(selection) },
-                    onEnhancePrompt = { source, intent ->
-                        model.enhancePrompt(state.composer.draft, intent, source)
-                    },
-                    onCancelEnhancement = { model.cancelComposerEnhancement() },
-                    onDownloadLocalEnhancement = { model.downloadComposerEnhancement() },
-                    onPendingSend = { model.sendPendingComposer(running) },
-                    onPendingReturn = { model.returnPendingComposer() },
-                    onPendingDelete = { model.deletePendingComposer() },
-                    onDismissNotice = { model.dismissComposerNotice() },
-                    onDictationStart = {
-                        when {
-                            !model.composerDictationSupported() ->
-                                model.showComposerNotice(ComposerNotice.DICTATION_UNAVAILABLE)
-
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) != PackageManager.PERMISSION_GRANTED -> {
-                                model.showComposerNotice(ComposerNotice.DICTATION_NEEDS_PERMISSION)
-                                dictationPermission.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-
-                            else -> model.beginComposerDictation()
-                        }
-                    },
-                    onDictationEnd = { model.endComposerDictation() },
-                    dictationSupported = Build.VERSION.SDK_INT >= 31 &&
-                        appPreferences.holdToDictateEnabled,
-                    // Compacting is a session command, not a paid feature; a running
-                    // turn is the only thing that makes it meaningless.
-                    onCompactContext = { model.compactSession() },
-                    compactContextEnabled = !state.busy && state.selectedSessionId != null,
-                    onCommand = { slash ->
-                        // Into the draft: the operator finishes the sentence.
-                        val current = state.composer.draft
-                        val next = if (current.isBlank()) "$slash " else "$current $slash "
-                        model.onComposerDraftChanged(next, next.length, next.length)
-                    },
-                    onSend = {
-                        val text = state.composer.draft
-                        val from = ComposerGeometry.fieldBounds
-                        if (!reduceMotion && from != null && atBottom) {
-                            flight = FlightSpec(text, from, System.nanoTime())
-                        }
-                        model.submitComposer(running)
-                    },
-                    onStop = { model.cancelTurn() },
-                    // Alcor goes round the stop button only while it is the one
-                    // running mark in view: not under the drawer, and not while the
-                    // transcript's own twin star is on screen.
-                    orbit = running && !drawerOpen && !runningOnScreen,
-                    onFocusChanged = { composerFocused = it },
-                )
             }
         },
     ) { padding ->
@@ -761,6 +794,7 @@ fun SessionScreen(
             SessionStatusSurface(
                 dock = statusDock,
                 onDockAction = onStatusDockAction,
+                modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.SESSION_STATUS),
                 interactions = statusInteractions,
                 goalPlan = statusGoalPlan,
                 workspaceGit = statusWorkspaceGit,
@@ -944,6 +978,75 @@ fun SessionScreen(
             onDismiss = model::closePreviewDiff,
         )
     }
+    }
+}
+
+/**
+ * The read-only bar at the foot of an archived or offline cached conversation.
+ *
+ * It takes the composer's place with the same margins, so the transcript keeps its
+ * full height and nothing overlays the status surface above.
+ */
+@Composable
+internal fun HistoricalSessionNotice(modifier: Modifier = Modifier) {
+    val message = stringResource(R.string.session_archived_readonly)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .padding(bottom = 14.dp)
+            .glassCard(radius = Radius.xl)
+            .semantics { contentDescription = message }
+            .testTag("session.historicalStats")
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            Icons.Outlined.Archive,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * Whether the composer's primary button should show Stop for this frame.
+ *
+ * A live narrative segment and an active legacy stream are fresher than the
+ * slower session-list row, so they keep Stop up while the turn is running. A
+ * finished stream is the terminal word and drops Stop at once instead of letting
+ * a stale list row flash it back. Otherwise the old session-row/turn rule stands.
+ */
+internal object ComposerRunState {
+    fun isRunning(
+        sessionRunning: Boolean,
+        lastTurn: ConversationTurn?,
+        recent: Boolean,
+        liveTurn: LiveTurnView?,
+        narrative: NarrativeState?,
+        selectedSessionId: String?,
+    ): Boolean {
+        if (narrative != null &&
+            NarrativeFlow.isSessionLive(narrative, lastTurn, sessionRunning)
+        ) {
+            return true
+        }
+        val stream = liveTurn?.takeIf { selectedSessionId == null || it.sessionId == selectedSessionId }
+        if (stream != null) {
+            if (stream.live) return true
+            if (stream.stream.finished) return false
+        }
+        return sessionRunning ||
+            (lastTurn != null && (lastTurn.isRunning || lastTurn.isPending) && recent)
     }
 }
 

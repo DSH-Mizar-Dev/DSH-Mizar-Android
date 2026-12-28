@@ -77,6 +77,8 @@ import kotlinx.coroutines.launch
 import me.shirazu.dshmizar.AppViewModel
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.InterfaceTourAnchor
+import me.shirazu.dshmizar.domain.InterfaceTourBlocker
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.AnchoredPopover
 import me.shirazu.dshmizar.ui.design.Corner
@@ -180,11 +182,16 @@ fun Sidebar(
         // Header: the computer's name -- a tap on it switches computers, when
         // there is more than one -- and a refresh button that turns while it works.
         var showingPicker by remember { mutableStateOf(false) }
+        ReportInterfaceTourBlocker(InterfaceTourBlocker.PICKER, showingPicker)
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = Space.lg, vertical = Space.md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .interfaceTourAnchor(InterfaceTourAnchor.COMPUTER_SELECTOR),
+            ) {
                 Text(
                     text = state.host?.displayName ?: stringResource(R.string.app_name),
                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
@@ -315,7 +322,12 @@ fun Sidebar(
         // New session: glass, like the search field above it. An opaque card here
         // read as a sheet lying on the list rather than a control in it.
         var showingNewSession by remember { mutableStateOf(false) }
-        Box(modifier = Modifier.fillMaxWidth()) {
+        ReportInterfaceTourBlocker(InterfaceTourBlocker.PICKER, showingNewSession)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .interfaceTourAnchor(InterfaceTourAnchor.NEW_CONTROLS),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -361,6 +373,7 @@ fun Sidebar(
         val localEntry = localStatus != null || state.localAgentActive
         if (state.agentCatalog.showsPicker || localEntry) {
             var showingAgents by remember { mutableStateOf(false) }
+            ReportInterfaceTourBlocker(InterfaceTourBlocker.PICKER, showingAgents)
             LaunchedEffect(showingAgents) {
                 if (showingAgents) model.refreshLocalAgentStatus()
             }
@@ -369,7 +382,11 @@ fun Sidebar(
             LaunchedEffect(state.agentSwitch) {
                 if (state.agentSwitch != null) showingAgents = false
             }
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .interfaceTourAnchor(InterfaceTourAnchor.AGENT_SELECTOR),
+            ) {
                 if (state.agentCatalog.showsPicker) {
                     AgentCapsule(
                         catalog = state.agentCatalog,
@@ -433,7 +450,13 @@ fun Sidebar(
         // empty but for the three-dash spinner turning inside it. The workspaces move
         // down by their layer, not by a spacer growing above them, so a pull
         // re-measures nothing; the spinner is drawn in the gap and clipped to it.
-        Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clipToBounds()
+                .interfaceTourAnchor(InterfaceTourAnchor.SESSION_LIST),
+        ) {
         Column(modifier = Modifier.fillMaxSize().graphicsLayer { translationY = gap.value }) {
         Text(
             text = stringResource(R.string.workspaces).uppercase(),
@@ -493,6 +516,12 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
     var showingSettings by remember { mutableStateOf(false) }
     var showingLocalModels by remember { mutableStateOf(false) }
     var showingBalance by remember { mutableStateOf(false) }
+    ReportInterfaceTourBlocker(InterfaceTourBlocker.SETTINGS, showingSettings)
+    ReportInterfaceTourBlocker(InterfaceTourBlocker.LOCAL_AGENT_PROMPT, showingLocalModels)
+    ReportInterfaceTourBlocker(
+        InterfaceTourBlocker.FOOTER_PANEL,
+        showingBalance || showingConnection,
+    )
     // A banner's button can name a settings page. The request arrives as a flow and
     // is consumed here, so the window is opened by the sidebar that owns it rather
     // than by the banner that asked.
@@ -572,10 +601,12 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
             )
         }
         Spacer(Modifier.width(Space.sm))
-        AccountOrSettings(
-            state = state,
-            onSettings = { showingSettings = true },
-        )
+        Box(modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.SETTINGS)) {
+            AccountOrSettings(
+                state = state,
+                onSettings = { showingSettings = true },
+            )
+        }
     }
     AnchoredPopover(
         expanded = showingBalance,

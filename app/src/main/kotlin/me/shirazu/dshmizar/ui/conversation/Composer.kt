@@ -91,6 +91,8 @@ import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.ComposerEnhancementPhase
 import me.shirazu.dshmizar.ComposerEnhancementSource
 import me.shirazu.dshmizar.LocalEnhancementAvailability
+import me.shirazu.dshmizar.domain.InterfaceTourAnchor
+import me.shirazu.dshmizar.domain.InterfaceTourBlocker
 import me.shirazu.dshmizar.domain.HostEnhancementIssue
 import me.shirazu.dshmizar.domain.HostEnhancementPhase
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
@@ -111,6 +113,8 @@ import me.shirazu.dshmizar.ui.design.Space
 import me.shirazu.dshmizar.ui.design.glassCard
 import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
+import me.shirazu.dshmizar.ui.shell.ReportInterfaceTourBlocker
+import me.shirazu.dshmizar.ui.shell.interfaceTourAnchor
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -136,6 +140,7 @@ internal fun Composer(
     onDraft: (String, TextRange) -> Unit,
     running: Boolean,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
+    onRetryModelCatalog: () -> Unit = {},
     onCommand: (String) -> Unit,
     onEnhancePrompt: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit = { _, _ -> },
     onCancelEnhancement: () -> Unit = {},
@@ -192,6 +197,10 @@ internal fun Composer(
     var showingContext by remember { mutableStateOf(false) }
     var showingCommands by remember { mutableStateOf(false) }
     var showingEnhancement by remember { mutableStateOf(false) }
+    ReportInterfaceTourBlocker(
+        InterfaceTourBlocker.COMPOSER_POPOVER,
+        showingModel || showingContext || showingCommands || showingEnhancement,
+    )
     val tools = state.hostTools.takeIf {
         it.hostId == state.host?.hostId && it.sessionId == state.selectedSessionId
     }
@@ -228,6 +237,7 @@ internal fun Composer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .interfaceTourAnchor(InterfaceTourAnchor.COMPOSER)
                 .onGloballyPositioned { ComposerGeometry.slabTop = it.boundsInRoot().top }
                 .glassCard(radius = Radius.xl)
                 // A tap anywhere on the slab is a tap on the field.
@@ -282,16 +292,18 @@ internal fun Composer(
                 )
             }
             Box(modifier = Modifier.padding(end = 8.dp)) {
-                PrimaryButton(
-                    running = running,
-                    orbit = orbit,
-                    draftBlank = !sendable,
-                    onSend = {
-                        haptics.mizarPerform(HapticFeedbackType.LongPress)
-                        onSend()
-                    },
-                    onStop = onStop,
-                )
+                Box(modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.COMPOSER_SEND)) {
+                    PrimaryButton(
+                        running = running,
+                        orbit = orbit,
+                        draftBlank = !sendable,
+                        onSend = {
+                            haptics.mizarPerform(HapticFeedbackType.LongPress)
+                            onSend()
+                        },
+                        onStop = onStop,
+                    )
+                }
             }
         }
 
@@ -377,6 +389,7 @@ internal fun Composer(
                     showingModel = false
                     onChooseModel(selection)
                 },
+                onRetryModelCatalog = onRetryModelCatalog,
                 onCommand = onCommand,
                 onEnhancePrompt = { source, intent ->
                     showingEnhancement = false
@@ -471,6 +484,7 @@ private fun ComposerBarRow(
     onDismissCommands: () -> Unit,
     onDismissEnhancement: () -> Unit,
     onChooseModel: (me.shirazu.mizar.kit.ModelSelection) -> Unit,
+    onRetryModelCatalog: () -> Unit = {},
     onCommand: (String) -> Unit,
     onEnhancePrompt: (ComposerEnhancementSource, HostPromptEnhanceIntent) -> Unit,
     enhancementEnabled: Boolean,
@@ -482,7 +496,7 @@ private fun ComposerBarRow(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement6) {
-        Box {
+        Box(modifier = Modifier.interfaceTourAnchor(InterfaceTourAnchor.COMMANDS)) {
             CommandButton(open = showingCommands, onClick = onCommands)
             AnchoredPopover(
                 expanded = showingCommands,
@@ -542,7 +556,11 @@ private fun ComposerBarRow(
                 onDismiss = onDismissModel,
                 title = stringResource(R.string.model),
             ) {
-                ModelPickerContent(state = state, onChoose = onChooseModel)
+                ModelPickerContent(
+                    state = state,
+                    onChoose = onChooseModel,
+                    onRetry = onRetryModelCatalog,
+                )
             }
         }
         Box {

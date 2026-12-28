@@ -2,6 +2,8 @@ package me.shirazu.dshmizar.ui.conversation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,9 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
 import me.shirazu.dshmizar.HostEnhancementUiState
@@ -43,6 +49,7 @@ import me.shirazu.dshmizar.LocalEnhancementAvailability
 import me.shirazu.dshmizar.domain.HostEnhancementIssue
 import me.shirazu.dshmizar.domain.HostFeatureSupport
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
+import me.shirazu.mizar.kit.AgentSkill
 import me.shirazu.mizar.kit.ContextPressure
 import me.shirazu.mizar.kit.ModelRouting
 import me.shirazu.mizar.kit.PermissionCatalog
@@ -73,11 +80,36 @@ internal fun ModelPickerContent(
     state: UiState,
     onChoose: (ModelSelection) -> Unit,
     homeChoice: ModelSelection? = null,
+    onRetry: () -> Unit = {},
 ) {
     val catalog = state.modelCatalog
     if (catalog == null) {
-        Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+        val error = state.modelCatalogError
+        if (error == null) {
+            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MizarColors.Waiting,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("model.catalog.error"),
+                )
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("model.catalog.retry"),
+                    shape = ButtonShape.Inline,
+                ) {
+                    Text(stringResource(R.string.model_catalog_retry))
+                }
+            }
         }
         return
     }
@@ -320,6 +352,92 @@ private fun Labelled(label: String, value: String) {
     }
 }
 
+/**
+ * Pure skill-list decisions shared by the palette and its unit tests.
+ *
+ * Mirrors iOS `SkillPaletteFilter`: the known six engines keep the wire order
+ * (`dsh`, `claude`, `codex`, `opencode`, `grok`, `antigravity`), unknown engines
+ * follow alphabetically, and every comparison is trimmed and case-insensitive so
+ * `DSH` and `dsh` are one chip.
+ */
+internal object SkillPaletteFilter {
+
+    private val knownEngines = listOf(
+        "dsh",
+        "claude",
+        "codex",
+        "opencode",
+        "grok",
+        "antigravity",
+    )
+
+    /** Distinct, trimmed, lowercase engines in stable wire order, then unknown ones alphabetically. */
+    fun availableEngines(skills: List<AgentSkill>): List<String> {
+        val seen = LinkedHashSet<String>()
+        for (skill in skills) {
+            canonicalEngine(skill.engine)?.let(seen::add)
+        }
+        return seen.sortedWith { left, right ->
+            val leftIndex = knownEngines.indexOf(left)
+            val rightIndex = knownEngines.indexOf(right)
+            when {
+                leftIndex >= 0 && rightIndex >= 0 -> leftIndex.compareTo(rightIndex)
+                leftIndex >= 0 -> -1
+                rightIndex >= 0 -> 1
+                else -> left.compareTo(right)
+            }
+        }
+    }
+
+    /** The chip and row tag; unknown engines fall back to a first-letter-capitalized word. */
+    fun displayName(engine: String?): String {
+        val canonical = canonicalEngine(engine)
+        return when (canonical) {
+            "dsh" -> "DSH"
+            "claude" -> "Claude"
+            "codex" -> "Codex"
+            "opencode" -> "OpenCode"
+            "grok" -> "Grok"
+            "antigravity" -> "Antigravity"
+            null -> ""
+            else -> canonical.replaceFirstChar { it.titlecase() }
+        }
+    }
+
+    /**
+     * Skills whose engine matches [engine] (when one is selected) and whose id,
+     * name, description or engine contains [query], case-insensitively. Sorted
+     * alphabetically by name then id, capped by the caller.
+     */
+    fun filterSkills(
+        skills: List<AgentSkill>,
+        query: String,
+        engine: String?,
+    ): List<AgentSkill> {
+        val needle = query.trim()
+        val selected = canonicalEngine(engine)
+        return skills
+            .filter { skill ->
+                if (selected != null && canonicalEngine(skill.engine) != selected) return@filter false
+                if (needle.isEmpty()) return@filter true
+                listOf(skill.id, skill.name, skill.description, skill.engine.orEmpty()).any {
+                    it.contains(needle, ignoreCase = true)
+                }
+            }
+            .sortedWith { left, right ->
+                val byName = left.name.compareTo(right.name)
+                if (byName != 0) byName else left.id.compareTo(right.id)
+            }
+    }
+
+    /** One engine is not a choice, and a non-ready host has no skills to filter. */
+    fun showsEngineFilter(ready: Boolean, skills: List<AgentSkill>): Boolean =
+        ready && availableEngines(skills).size >= 2
+
+    private fun canonicalEngine(engine: String?): String? =
+        engine?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+}
+
 /** Fixed commands plus the searchable, host-cached skill catalog. */
 @Composable
 internal fun CommandContent(
@@ -330,6 +448,7 @@ internal fun CommandContent(
     onCommand: (String) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var selectedEngine by remember { mutableStateOf<String?>(null) }
     // The two ways to put a file in the draft sit on top, in one row of their own:
     // they are not commands (they change what will be sent, not what the agent is
     // told), they are the most-used pair in this window, and a row of two large
@@ -365,18 +484,21 @@ internal fun CommandContent(
     )
     val needle = query.trim().lowercase()
     val skills = state.hostTools.skills?.skills.orEmpty()
+    val ready = state.hostTools.skillSupport == HostFeatureSupport.SUPPORTED
+    val availableEngines = remember(skills) { SkillPaletteFilter.availableEngines(skills) }
+    val activeEngine = selectedEngine?.takeIf { it in availableEngines }
+    val showsEngineFilter = SkillPaletteFilter.showsEngineFilter(ready, skills)
     val filteredCommands = commands.filter { (slash, label) ->
         needle.isEmpty() ||
             slash.lowercase().contains(needle) ||
             label.lowercase().contains(needle)
     }
-    val filteredSkills = skills.filter { skill ->
-        needle.isEmpty() ||
-            skill.id.lowercase().contains(needle) ||
-            skill.name.lowercase().contains(needle) ||
-            skill.description.lowercase().contains(needle) ||
-            skill.engine.orEmpty().lowercase().contains(needle)
-    }.take(80)
+    val filteredSkills = SkillPaletteFilter.filterSkills(
+        skills = skills,
+        query = query,
+        engine = activeEngine,
+    )
+    val shownSkills = filteredSkills.take(80)
 
     TextField(
         value = query,
@@ -423,7 +545,27 @@ internal fun CommandContent(
         }
 
         HostFeatureSupport.SUPPORTED -> {
-            PopoverSection(stringResource(R.string.host_skills))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.host_skills).uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.5.sp,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!state.hostTools.skillsLoading) {
+                    Text(
+                        text = shownSkills.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (!state.hostTools.connected && skills.isNotEmpty()) {
                 Text(
                     stringResource(R.string.host_skill_cached),
@@ -432,18 +574,48 @@ internal fun CommandContent(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             }
-            if (filteredSkills.isEmpty()) {
+            if (showsEngineFilter) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SkillEngineChip(
+                        label = stringResource(R.string.skill_filter_all),
+                        selected = activeEngine == null,
+                        tag = "skill.engine.all",
+                        onClick = { selectedEngine = null },
+                    )
+                    for (engine in availableEngines) {
+                        SkillEngineChip(
+                            label = SkillPaletteFilter.displayName(engine),
+                            selected = activeEngine == engine,
+                            tag = "skill.engine.$engine",
+                            onClick = { selectedEngine = engine },
+                        )
+                    }
+                }
+            }
+            if (shownSkills.isEmpty()) {
                 if (!state.hostTools.skillsLoading) {
+                    val emptyText = if (skills.isEmpty()) {
+                        stringResource(R.string.host_skill_none)
+                    } else {
+                        stringResource(R.string.skill_filter_empty)
+                    }
                     Text(
-                        stringResource(R.string.host_skill_none),
+                        emptyText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             } else {
-                for (skill in filteredSkills) {
-                    val source = skill.engine?.replaceFirstChar { it.uppercase() } ?: "Host"
+                for (skill in shownSkills) {
+                    val source = SkillPaletteFilter.displayName(skill.engine)
+                        .ifEmpty { stringResource(R.string.skill_source_host) }
                     PopoverRow(
                         title = skill.name.ifBlank { skill.id },
                         subtitle = listOfNotNull(
@@ -455,6 +627,43 @@ internal fun CommandContent(
                 }
             }
         }
+    }
+}
+
+/** One engine filter chip in the skills strip, with its selection state. */
+@Composable
+private fun SkillEngineChip(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(26.dp)
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                Corner.sm,
+            )
+            .border(
+                Glass.Hairline,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outlineVariant,
+                Corner.sm,
+            )
+            .shapedClickable(Corner.sm, onClick = onClick)
+            .testTag(tag)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+        )
     }
 }
 
