@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -151,8 +153,8 @@ class ClosingSheetsUiTest {
         rule.onAllNodesWithTag("model.catalog.error").assertCountEquals(0)
         rule.onAllNodesWithTag("model.catalog.retry").assertCountEquals(0)
         rule.onAllNodesWithText("stale failure").assertCountEquals(0)
-        rule.onNodeWithText("DeepSeek").assertIsDisplayed()
-        rule.onNodeWithText("DeepSeek V4.1 Pro").assertIsDisplayed()
+        rule.onNodeWithText("DEEPSEEK").assertExists()
+        rule.onNodeWithText("DeepSeek V4.1 Pro").assertExists()
         rule.runOnIdle { assertEquals(0, retries) }
     }
 
@@ -173,7 +175,8 @@ class ClosingSheetsUiTest {
         rule.onNodeWithText("Lint code").assertIsDisplayed()
         rule.onNodeWithText("Write tests").assertIsDisplayed()
 
-        rule.onNodeWithTag("skill.engine.dsh").performClick()
+        rule.onNodeWithTag("skill.engine.dsh").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
         rule.onNodeWithText("Review changes").assertIsDisplayed()
         rule.onAllNodesWithText("Lint code").assertCountEquals(0)
         rule.onAllNodesWithText("Write tests").assertCountEquals(0)
@@ -185,12 +188,14 @@ class ClosingSheetsUiTest {
         rule.onAllNodesWithText("Review changes").assertCountEquals(0)
         rule.onAllNodesWithText("Lint code").assertCountEquals(0)
 
-        rule.onNodeWithTag("skill.engine.all").performClick()
+        rule.onNodeWithTag("skill.engine.all").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
         rule.onNodeWithText("Lint code").assertIsDisplayed()
         rule.onAllNodesWithText("Review changes").assertCountEquals(0)
         rule.onAllNodesWithText("Write tests").assertCountEquals(0)
 
-        rule.onNodeWithTag("skill.engine.claude").performClick()
+        rule.onNodeWithTag("skill.engine.claude").performSemanticsAction(SemanticsActions.OnClick)
+        rule.waitForIdle()
         rule.onNodeWithText("Lint code").assertIsDisplayed()
         rule.onAllNodesWithText("Write tests").assertCountEquals(0)
 

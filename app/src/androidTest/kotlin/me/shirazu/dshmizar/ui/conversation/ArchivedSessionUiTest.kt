@@ -99,7 +99,7 @@ class ArchivedSessionUiTest {
 
         rule.onAllNodesWithTag("session.historicalStats").assertCountEquals(0)
         rule.onNodeWithTag(InterfaceTourAnchor.COMPOSER.testTag).assertExists()
-        rule.onNodeWithTag(InterfaceTourAnchor.COMPOSER_SEND.testTag).assertExists()
+        rule.onNodeWithTag(InterfaceTourAnchor.COMPOSER_SEND.testTag, useUnmergedTree = true).assertExists()
         rule.onNodeWithText(text(R.string.composer_hint)).assertExists()
     }
 }
