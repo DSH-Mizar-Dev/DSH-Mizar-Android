@@ -1,0 +1,1079 @@
+{
+  "_readme": "narrative.v1 + delegation.portal.v1 mock fixtures. ONLY for MockHost/UI/E2E tests; not a real host and never a substitute for a real desktop smoke test. Loaded by test/mock-host/mock-host.mjs from the directory of --fixtures (or --narrative-fixtures <file>). 64-bit integers such as seq/anchorSeq are written as JSON number literals on purpose so Kotlin can test exact Long decoding.",
+  "host": {
+    "plugin": {
+      "id": "dsh-mizar",
+      "capabilities": [
+        "narrative.v1",
+        "delegation.portal.v1",
+        "agent.skills.v1",
+        "workspace.git.v1"
+      ]
+    },
+    "engines": [
+      {
+        "id": "dsh",
+        "label": "DSH",
+        "connected": true
+      },
+      {
+        "id": "claude",
+        "label": "Claude Code",
+        "connected": true
+      },
+      {
+        "id": "codex",
+        "label": "Codex",
+        "connected": true
+      },
+      {
+        "id": "opencode",
+        "label": "OpenCode",
+        "connected": true
+      },
+      {
+        "id": "grok",
+        "label": "Grok",
+        "connected": true
+      },
+      {
+        "id": "antigravity",
+        "label": "Antigravity",
+        "connected": true
+      }
+    ]
+  },
+  "sessions": [
+    {
+      "sessionId": "dsh:mock-narrative-1",
+      "updatedAt": 1798025100000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/api",
+      "engine": "dsh",
+      "title": "修复配对码大小写",
+      "source": "dsh"
+    },
+    {
+      "sessionId": "claude:mock-claude-1",
+      "updatedAt": 1798025090000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/api",
+      "engine": "claude",
+      "title": "Review pairing URI parser",
+      "source": "claude-gui"
+    },
+    {
+      "sessionId": "codex:mock-codex-1",
+      "updatedAt": 1798025080000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/api",
+      "engine": "codex",
+      "title": "Codex pairing smoke",
+      "source": "codex-cli"
+    },
+    {
+      "sessionId": "opencode:mock-opencode-1",
+      "updatedAt": 1798025070000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/site",
+      "engine": "opencode",
+      "title": "OpenCode pairing task",
+      "source": "opencode"
+    },
+    {
+      "sessionId": "grok:mock-grok-1",
+      "updatedAt": 1798025060000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": false,
+      "cwd": "/Users/operator/work/site",
+      "engine": "grok",
+      "title": "Grok ACP task",
+      "source": "grok-cli"
+    },
+    {
+      "sessionId": "antigravity:mock-antigravity-1",
+      "updatedAt": 1798025050000,
+      "running": false,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/site",
+      "engine": "antigravity",
+      "title": "Antigravity ACP task",
+      "source": "antigravity-cli"
+    },
+    {
+      "sessionId": "claude:mock-child-1",
+      "updatedAt": 1798025095000,
+      "running": true,
+      "blank": false,
+      "agentAvailable": true,
+      "cwd": "/Users/operator/work/api",
+      "engine": "claude",
+      "title": "Windows 构建验证",
+      "source": "claude-cli",
+      "parentSessionId": "dsh:mock-narrative-1",
+      "provenance": {
+        "delegationId": "del_mock_1",
+        "route": "wan",
+        "callerHostId": "mock-host-1",
+        "callerHostName": "Mock Studio",
+        "callerEngine": "dsh",
+        "callerSessionId": "dsh:mock-narrative-1",
+        "callerTitle": "修复配对码大小写",
+        "promptPreview": "在 Windows 主机上运行构建验证"
+      }
+    }
+  ],
+  "sessionId": "dsh:mock-narrative-1",
+  "snapshot": {
+    "sessionId": "dsh:mock-narrative-1",
+    "revision": 4,
+    "segments": [
+      {
+        "segmentId": "turn-1-seg-0",
+        "turn": 1,
+        "anchorSeq": 1798025100803000001,
+        "phase": "completed",
+        "focus": "已定位配对码大小写未归一化的问题",
+        "summary": "已修复 `PairingUri.parse` 的大小写归一化并补充回归测试",
+        "startedAt": 1798024980000,
+        "endedAt": 1798025040000,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798024980100,
+          "elapsedMs": 4200
+        },
+        "items": [
+          {
+            "id": "act-read-1",
+            "kind": "read",
+            "status": "done",
+            "presentText": "正在分析 PairingUri.kt L18-64",
+            "pastText": "已分析 PairingUri.kt L18-64",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "lineRange": "L18-64",
+            "startedAt": 1798024981000,
+            "endedAt": 1798024990000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "group-read-1",
+            "kind": "group",
+            "status": "done",
+            "presentText": "正在多处查阅配对相关代码（2 处）",
+            "pastText": "已查阅配对相关代码（2 处）",
+            "target": "PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798024991000,
+            "endedAt": 1798025005000,
+            "longRunning": false,
+            "delegation": null,
+            "children": [
+              {
+                "id": "group-read-1-child-1",
+                "kind": "search",
+                "status": "done",
+                "presentText": "正在检索配对码比较逻辑",
+                "pastText": "已检索配对码比较逻辑",
+                "target": "PairingUri.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+                "fileExt": "kt",
+                "lineRange": "L42-58",
+                "startedAt": 1798024991500,
+                "endedAt": 1798024998000,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              },
+              {
+                "id": "group-read-1-child-2",
+                "kind": "read",
+                "status": "failed",
+                "presentText": "正在读取旧版 PairingCode.kt",
+                "pastText": "读取旧版 PairingCode.kt 未通过",
+                "target": "PairingCode.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingCode.kt",
+                "fileExt": "kt",
+                "startedAt": 1798024998200,
+                "endedAt": 1798025003000,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "act-edit-1",
+            "kind": "edit",
+            "status": "done",
+            "presentText": "正在修改 PairingUri.kt",
+            "pastText": "已写入 PairingUri.kt +12 -4",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "addedLines": 12,
+            "deletedLines": 4,
+            "startedAt": 1798025006000,
+            "endedAt": 1798025018000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "act-rejected-1",
+            "kind": "command",
+            "status": "rejected",
+            "presentText": "正在请求推送修复分支",
+            "pastText": "已拒绝推送修复分支",
+            "target": "git push",
+            "startedAt": 1798025019000,
+            "endedAt": 1798025020000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "act-remote-1",
+            "kind": "remote",
+            "status": "done",
+            "presentText": "正在通过 AGI Mizar Remote 委派 Windows 构建验证",
+            "pastText": "已完成 Windows 主机远端构建验证",
+            "target": "Windows PC",
+            "startedAt": 1798025021000,
+            "endedAt": 1798025035000,
+            "longRunning": true,
+            "delegation": {
+              "delegationId": "del_mock_1",
+              "route": "wan",
+              "targetHostId": "host-win-1",
+              "targetHostName": "Windows PC",
+              "targetEngine": "claude",
+              "targetSessionId": "claude:mock-child-1",
+              "archived": false
+            },
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "messages": {
+    "sessionId": "dsh:mock-narrative-1",
+    "asOfSeq": 1798025100803000004,
+    "hasMore": false,
+    "context": {
+      "window": 200000,
+      "pressureTokens": 48200,
+      "projectedTokens": 53900,
+      "percent": 27,
+      "breakdown": {
+        "systemTokens": 12000,
+        "toolsTokens": 3200,
+        "messageTokens": 33000
+      }
+    },
+    "records": [
+      {
+        "type": "turn/start",
+        "seq": 1798025100803000001,
+        "time": 1798024980000,
+        "data": {
+          "turn": 1
+        }
+      },
+      {
+        "type": "user/message",
+        "seq": 1798025100803000002,
+        "time": 1798024985000,
+        "data": {
+          "turn": 1,
+          "source": {
+            "kind": "user"
+          },
+          "message": {
+            "content": [
+              {
+                "type": "text",
+                "text": "修复配对码大小写归一化并补充回归测试"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "assistant/message",
+        "seq": 1798025100803000003,
+        "time": 1798025030000,
+        "data": {
+          "turn": 1,
+          "message": {
+            "content": [
+              {
+                "type": "text",
+                "text": "已定位到 `PairingUri.parse` 的大小写归一化缺陷，并补充了回归测试。"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "turn/end",
+        "seq": 1798025100803000004,
+        "time": 1798025040000,
+        "data": {
+          "turn": 1,
+          "reason": {
+            "kind": "completed"
+          },
+          "mizarDeliverables": [
+            {
+              "path": "docs/report.png",
+              "description": "The pairing regression test report"
+            }
+          ]
+        }
+      }
+    ],
+    "narratives": [
+      {
+        "segmentId": "turn-1-seg-0",
+        "turn": 1,
+        "anchorSeq": 1798025100803000001,
+        "phase": "completed",
+        "focus": "已定位配对码大小写未归一化的问题",
+        "summary": "已修复 `PairingUri.parse` 的大小写归一化并补充回归测试",
+        "startedAt": 1798024980000,
+        "endedAt": 1798025040000,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798024980100,
+          "elapsedMs": 4200
+        },
+        "items": [
+          {
+            "id": "act-read-1",
+            "kind": "read",
+            "status": "done",
+            "presentText": "正在分析 PairingUri.kt L18-64",
+            "pastText": "已分析 PairingUri.kt L18-64",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "lineRange": "L18-64",
+            "startedAt": 1798024981000,
+            "endedAt": 1798024990000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "group-read-1",
+            "kind": "group",
+            "status": "done",
+            "presentText": "正在多处查阅配对相关代码（2 处）",
+            "pastText": "已查阅配对相关代码（2 处）",
+            "target": "PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798024991000,
+            "endedAt": 1798025005000,
+            "longRunning": false,
+            "delegation": null,
+            "children": [
+              {
+                "id": "group-read-1-child-1",
+                "kind": "search",
+                "status": "done",
+                "presentText": "正在检索配对码比较逻辑",
+                "pastText": "已检索配对码比较逻辑",
+                "target": "PairingUri.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+                "fileExt": "kt",
+                "lineRange": "L42-58",
+                "startedAt": 1798024991500,
+                "endedAt": 1798024998000,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              },
+              {
+                "id": "group-read-1-child-2",
+                "kind": "read",
+                "status": "failed",
+                "presentText": "正在读取旧版 PairingCode.kt",
+                "pastText": "读取旧版 PairingCode.kt 未通过",
+                "target": "PairingCode.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingCode.kt",
+                "fileExt": "kt",
+                "startedAt": 1798024998200,
+                "endedAt": 1798025003000,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "act-edit-1",
+            "kind": "edit",
+            "status": "done",
+            "presentText": "正在修改 PairingUri.kt",
+            "pastText": "已写入 PairingUri.kt +12 -4",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "addedLines": 12,
+            "deletedLines": 4,
+            "startedAt": 1798025006000,
+            "endedAt": 1798025018000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "act-rejected-1",
+            "kind": "command",
+            "status": "rejected",
+            "presentText": "正在请求推送修复分支",
+            "pastText": "已拒绝推送修复分支",
+            "target": "git push",
+            "startedAt": 1798025019000,
+            "endedAt": 1798025020000,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "act-remote-1",
+            "kind": "remote",
+            "status": "done",
+            "presentText": "正在通过 AGI Mizar Remote 委派 Windows 构建验证",
+            "pastText": "已完成 Windows 主机远端构建验证",
+            "target": "Windows PC",
+            "startedAt": 1798025021000,
+            "endedAt": 1798025035000,
+            "longRunning": true,
+            "delegation": {
+              "delegationId": "del_mock_1",
+              "route": "wan",
+              "targetHostId": "host-win-1",
+              "targetHostName": "Windows PC",
+              "targetEngine": "claude",
+              "targetSessionId": "claude:mock-child-1",
+              "archived": false
+            },
+            "children": []
+          }
+        ]
+      }
+    ]
+  },
+  "backgroundTasks": {
+    "sessionId": "dsh:mock-narrative-1",
+    "tasks": [
+      {
+        "id": "job-1",
+        "kind": "shell",
+        "label": "Run instrumentation tests",
+        "status": "running",
+        "startedAt": 1798025070000,
+        "detail": "Connected device API 36"
+      },
+      {
+        "id": "job-2",
+        "kind": "shell",
+        "label": "Build Windows installer",
+        "status": "completed",
+        "startedAt": 1798024880000,
+        "finishedAt": 1798024940000,
+        "detail": "cargo build --release",
+        "exitCode": 0
+      },
+      {
+        "id": "job-3",
+        "kind": "shell",
+        "label": "Legacy lint",
+        "status": "failed",
+        "startedAt": 1798024780000,
+        "finishedAt": 1798024790000,
+        "detail": "ktlint exited 1",
+        "exitCode": 1
+      }
+    ]
+  },
+  "goalPlan": {
+    "sessionId": "dsh:mock-narrative-1",
+    "goal": {
+      "id": "goal-mock-1",
+      "revision": 2,
+      "objective": "修复配对码大小写归一化并补充回归测试",
+      "phase": "active",
+      "roundsStarted": 1,
+      "maxGoalRounds": 3,
+      "createdAt": 1798024970000,
+      "updatedAt": 1798025040000
+    },
+    "plan": {
+      "steps": [
+        {
+          "content": "定位大小写归一化缺陷",
+          "status": "completed"
+        },
+        {
+          "content": "补充回归测试",
+          "status": "completed"
+        },
+        {
+          "content": "验证桌面与手机配对",
+          "status": "in_progress"
+        }
+      ]
+    }
+  },
+  "delegated": {
+    "sessionId": "claude:mock-child-1",
+    "snapshot": {
+      "sessionId": "claude:mock-child-1",
+      "revision": 2,
+      "segments": [
+        {
+          "segmentId": "claude-child-seg-0",
+          "turn": 1,
+          "anchorSeq": 1798025100803000006,
+          "phase": "running",
+          "focus": "正在 Windows 主机上执行构建验证",
+          "startedAt": 1798025055000,
+          "thinking": {
+            "active": true,
+            "startedAt": 1798025055000,
+            "elapsedMs": null
+          },
+          "items": [
+            {
+              "id": "child-command-1",
+              "kind": "command",
+              "status": "running",
+              "presentText": "正在运行构建脚本 build.ps1",
+              "pastText": "已运行构建脚本 build.ps1",
+              "target": "build.ps1",
+              "startedAt": 1798025056000,
+              "longRunning": true,
+              "children": []
+            }
+          ]
+        }
+      ],
+      "activeAnswer": {
+        "segmentId": "claude-child-seg-0",
+        "turn": 1,
+        "text": "Windows 构建已开始，正在等待测试结果。",
+        "final": false
+      },
+      "provenance": {
+        "delegationId": "del_mock_1",
+        "route": "wan",
+        "callerHostId": "mock-host-1",
+        "callerHostName": "Mock Studio",
+        "callerEngine": "dsh",
+        "callerSessionId": "dsh:mock-narrative-1",
+        "callerTitle": "修复配对码大小写",
+        "promptPreview": "在 Windows 主机上运行构建验证"
+      }
+    },
+    "messages": {
+      "sessionId": "claude:mock-child-1",
+      "asOfSeq": 1798025100803000007,
+      "hasMore": false,
+      "records": [
+        {
+          "type": "user/message",
+          "seq": 1798025100803000006,
+          "time": 1798025054000,
+          "data": {
+            "turn": 1,
+            "source": {
+              "kind": "user"
+            },
+            "message": {
+              "content": [
+                {
+                  "type": "text",
+                  "text": "在 Windows 主机上运行构建验证"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "narratives": [
+        {
+          "segmentId": "claude-child-seg-0",
+          "turn": 1,
+          "anchorSeq": 1798025100803000006,
+          "phase": "running",
+          "focus": "正在 Windows 主机上执行构建验证",
+          "startedAt": 1798025055000,
+          "thinking": {
+            "active": true,
+            "startedAt": 1798025055000,
+            "elapsedMs": null
+          },
+          "items": [
+            {
+              "id": "child-command-1",
+              "kind": "command",
+              "status": "running",
+              "presentText": "正在运行构建脚本 build.ps1",
+              "pastText": "已运行构建脚本 build.ps1",
+              "target": "build.ps1",
+              "startedAt": 1798025056000,
+              "longRunning": true,
+              "children": []
+            }
+          ]
+        }
+      ],
+      "provenance": {
+        "delegationId": "del_mock_1",
+        "route": "wan",
+        "callerHostId": "mock-host-1",
+        "callerHostName": "Mock Studio",
+        "callerEngine": "dsh",
+        "callerSessionId": "dsh:mock-narrative-1",
+        "callerTitle": "修复配对码大小写",
+        "promptPreview": "在 Windows 主机上运行构建验证"
+      }
+    }
+  },
+  "timeline": [
+    {
+      "afterMs": 200,
+      "type": "narrative",
+      "name": "focus-running",
+      "sessionId": "dsh:mock-narrative-1",
+      "revision": 5,
+      "segment": {
+        "segmentId": "turn-2-seg-0",
+        "turn": 2,
+        "anchorSeq": 1798025100803000008,
+        "phase": "running",
+        "focus": "正在检查配对码的归一化逻辑",
+        "summary": null,
+        "startedAt": 1798025100000,
+        "endedAt": null,
+        "thinking": {
+          "active": true,
+          "startedAt": 1798025100000,
+          "elapsedMs": null
+        },
+        "items": []
+      }
+    },
+    {
+      "afterMs": 600,
+      "type": "narrative",
+      "name": "action-running",
+      "sessionId": "dsh:mock-narrative-1",
+      "revision": 6,
+      "segment": {
+        "segmentId": "turn-2-seg-0",
+        "turn": 2,
+        "anchorSeq": 1798025100803000008,
+        "phase": "running",
+        "focus": "正在检查配对码的归一化逻辑",
+        "summary": null,
+        "startedAt": 1798025100000,
+        "endedAt": null,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798025100000,
+          "elapsedMs": 400
+        },
+        "items": [
+          {
+            "id": "live-act-search-1",
+            "kind": "search",
+            "status": "running",
+            "presentText": "正在检索 PairingUri.kt 中的大小写处理",
+            "pastText": "已检索 PairingUri.kt 中的大小写处理",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100050,
+            "endedAt": null,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "afterMs": 800,
+      "type": "narrative",
+      "name": "group-running",
+      "sessionId": "dsh:mock-narrative-1",
+      "revision": 7,
+      "segment": {
+        "segmentId": "turn-2-seg-0",
+        "turn": 2,
+        "anchorSeq": 1798025100803000008,
+        "phase": "running",
+        "focus": "正在复查配对相关文件",
+        "summary": null,
+        "startedAt": 1798025100000,
+        "endedAt": null,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798025100000,
+          "elapsedMs": 400
+        },
+        "items": [
+          {
+            "id": "live-act-search-1",
+            "kind": "search",
+            "status": "done",
+            "presentText": "正在检索 PairingUri.kt 中的大小写处理",
+            "pastText": "已检索 PairingUri.kt 中的大小写处理",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100050,
+            "endedAt": 1798025100200,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "live-group-1",
+            "kind": "group",
+            "status": "running",
+            "presentText": "正在多处查阅 PairingUri.kt（2 处）",
+            "pastText": "已查阅 PairingUri.kt（2 处）",
+            "target": "PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100210,
+            "endedAt": null,
+            "longRunning": false,
+            "delegation": null,
+            "children": [
+              {
+                "id": "live-group-1-child-1",
+                "kind": "read",
+                "status": "running",
+                "presentText": "正在分析 PairingUri.kt L18-64",
+                "pastText": "已分析 PairingUri.kt L18-64",
+                "target": "PairingUri.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+                "fileExt": "kt",
+                "lineRange": "L18-64",
+                "startedAt": 1798025100210,
+                "endedAt": null,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              },
+              {
+                "id": "live-group-1-child-2",
+                "kind": "read",
+                "status": "running",
+                "presentText": "正在分析 PairingUriTest.kt L1-120",
+                "pastText": "已分析 PairingUriTest.kt L1-120",
+                "target": "PairingUriTest.kt",
+                "filePath": "/Users/operator/work/api/app/src/test/kotlin/PairingUriTest.kt",
+                "fileExt": "kt",
+                "lineRange": "L1-120",
+                "startedAt": 1798025100220,
+                "endedAt": null,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "afterMs": 600,
+      "type": "narrative",
+      "name": "group-settled-with-failure",
+      "sessionId": "dsh:mock-narrative-1",
+      "revision": 8,
+      "segment": {
+        "segmentId": "turn-2-seg-0",
+        "turn": 2,
+        "anchorSeq": 1798025100803000008,
+        "phase": "running",
+        "focus": "正在整理修复结果",
+        "summary": null,
+        "startedAt": 1798025100000,
+        "endedAt": null,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798025100000,
+          "elapsedMs": 650
+        },
+        "items": [
+          {
+            "id": "live-act-search-1",
+            "kind": "search",
+            "status": "done",
+            "presentText": "正在检索 PairingUri.kt 中的大小写处理",
+            "pastText": "已检索 PairingUri.kt 中的大小写处理",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100050,
+            "endedAt": 1798025100200,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "live-group-1",
+            "kind": "group",
+            "status": "done",
+            "presentText": "正在多处查阅 PairingUri.kt（2 处）",
+            "pastText": "已查阅 PairingUri.kt（2 处）",
+            "target": "PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100210,
+            "endedAt": 1798025100600,
+            "longRunning": false,
+            "delegation": null,
+            "children": [
+              {
+                "id": "live-group-1-child-1",
+                "kind": "read",
+                "status": "done",
+                "presentText": "正在分析 PairingUri.kt L18-64",
+                "pastText": "已分析 PairingUri.kt L18-64",
+                "target": "PairingUri.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+                "fileExt": "kt",
+                "lineRange": "L18-64",
+                "startedAt": 1798025100210,
+                "endedAt": 1798025100400,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              },
+              {
+                "id": "live-group-1-child-2",
+                "kind": "read",
+                "status": "failed",
+                "presentText": "正在分析 PairingUriTest.kt L1-120",
+                "pastText": "分析 PairingUriTest.kt 未通过",
+                "target": "PairingUriTest.kt",
+                "filePath": "/Users/operator/work/api/app/src/test/kotlin/PairingUriTest.kt",
+                "fileExt": "kt",
+                "lineRange": "L1-120",
+                "startedAt": 1798025100220,
+                "endedAt": 1798025100500,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "live-act-rejected-1",
+            "kind": "edit",
+            "status": "rejected",
+            "presentText": "正在修改配对码生成器",
+            "pastText": "已拒绝修改配对码生成器",
+            "target": "PairingCode.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingCode.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100520,
+            "endedAt": 1798025100550,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "afterMs": 500,
+      "type": "narrative-answer",
+      "name": "answer-delta-1",
+      "sessionId": "dsh:mock-narrative-1",
+      "segmentId": "turn-2-seg-0",
+      "turn": 2,
+      "delta": "已定位到 ",
+      "full": false,
+      "final": false
+    },
+    {
+      "afterMs": 400,
+      "type": "narrative-answer",
+      "name": "answer-delta-2",
+      "sessionId": "dsh:mock-narrative-1",
+      "segmentId": "turn-2-seg-0",
+      "turn": 2,
+      "delta": "`PairingUri.parse` 的大小写归一化缺陷，",
+      "full": false,
+      "final": false
+    },
+    {
+      "afterMs": 400,
+      "type": "narrative-answer",
+      "name": "answer-final",
+      "sessionId": "dsh:mock-narrative-1",
+      "segmentId": "turn-2-seg-0",
+      "turn": 2,
+      "delta": "已定位到 `PairingUri.parse` 的大小写归一化缺陷，并补充了回归测试。",
+      "full": true,
+      "final": true
+    },
+    {
+      "afterMs": 500,
+      "type": "narrative",
+      "name": "settled-completed",
+      "sessionId": "dsh:mock-narrative-1",
+      "revision": 9,
+      "segment": {
+        "segmentId": "turn-2-seg-0",
+        "turn": 2,
+        "anchorSeq": 1798025100803000008,
+        "phase": "completed",
+        "focus": "已修复配对码大小写归一化并补充回归测试",
+        "summary": "已修复 `PairingUri.parse` 的大小写归一化并补充回归测试",
+        "startedAt": 1798025100000,
+        "endedAt": 1798025102500,
+        "thinking": {
+          "active": false,
+          "startedAt": 1798025100000,
+          "elapsedMs": 650
+        },
+        "items": [
+          {
+            "id": "live-act-search-1",
+            "kind": "search",
+            "status": "done",
+            "presentText": "正在检索 PairingUri.kt 中的大小写处理",
+            "pastText": "已检索 PairingUri.kt 中的大小写处理",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100050,
+            "endedAt": 1798025100200,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "live-group-1",
+            "kind": "group",
+            "status": "done",
+            "presentText": "正在多处查阅 PairingUri.kt（2 处）",
+            "pastText": "已查阅 PairingUri.kt（2 处）",
+            "target": "PairingUri.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100210,
+            "endedAt": 1798025100600,
+            "longRunning": false,
+            "delegation": null,
+            "children": [
+              {
+                "id": "live-group-1-child-1",
+                "kind": "read",
+                "status": "done",
+                "presentText": "正在分析 PairingUri.kt L18-64",
+                "pastText": "已分析 PairingUri.kt L18-64",
+                "target": "PairingUri.kt",
+                "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+                "fileExt": "kt",
+                "lineRange": "L18-64",
+                "startedAt": 1798025100210,
+                "endedAt": 1798025100400,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              },
+              {
+                "id": "live-group-1-child-2",
+                "kind": "read",
+                "status": "failed",
+                "presentText": "正在分析 PairingUriTest.kt L1-120",
+                "pastText": "分析 PairingUriTest.kt 未通过",
+                "target": "PairingUriTest.kt",
+                "filePath": "/Users/operator/work/api/app/src/test/kotlin/PairingUriTest.kt",
+                "fileExt": "kt",
+                "lineRange": "L1-120",
+                "startedAt": 1798025100220,
+                "endedAt": 1798025100500,
+                "longRunning": false,
+                "delegation": null,
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "live-act-rejected-1",
+            "kind": "edit",
+            "status": "rejected",
+            "presentText": "正在修改配对码生成器",
+            "pastText": "已拒绝修改配对码生成器",
+            "target": "PairingCode.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingCode.kt",
+            "fileExt": "kt",
+            "startedAt": 1798025100520,
+            "endedAt": 1798025100550,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          },
+          {
+            "id": "live-act-write-1",
+            "kind": "edit",
+            "status": "done",
+            "presentText": "正在修改 PairingUri.kt",
+            "pastText": "已写入 PairingUri.kt +12 -4",
+            "target": "PairingUri.kt",
+            "filePath": "/Users/operator/work/api/app/src/main/kotlin/PairingUri.kt",
+            "fileExt": "kt",
+            "addedLines": 12,
+            "deletedLines": 4,
+            "startedAt": 1798025101600,
+            "endedAt": 1798025102100,
+            "longRunning": false,
+            "delegation": null,
+            "children": []
+          }
+        ]
+      }
+    },
+    {
+      "afterMs": 200,
+      "type": "event",
+      "name": "turn.settled",
+      "data": {
+        "sessionId": "dsh:mock-narrative-1"
+      }
+    },
+    {
+      "afterMs": 100,
+      "type": "event",
+      "name": "session.changed",
+      "data": {
+        "sessionId": "dsh:mock-narrative-1",
+        "running": false
+      }
+    }
+  ]
+}

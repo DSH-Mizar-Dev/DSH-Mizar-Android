@@ -1,6 +1,11 @@
 #!/usr/bin/env node
 /**
- * A Mizar v1 host that can be *driven*, for visual regression and UI tests.
+ * A Mizar v1 host that can be *driven*, for visual regression, UI tests and E2E.
+ *
+ * ONLY for mock/E2E testing. It is deliberately a stand-in for the desktop host:
+ * it never runs a model, never touches a real session, and must not be mistaken
+ * for a real host or used as a substitute for `:mizarkit:hostCheck` / a real
+ * desktop smoke test.
  *
  * The real AGI Mizar host is a desktop application: it needs a model behind it, a
  * session on disk and a person asking for things. That is the wrong tool for
@@ -11,13 +16,23 @@
  * This mock speaks enough of protocol v1 for the phone to pair, connect, list
  * sessions, read a conversation, see pending interactions, stream a turn, replay
  * a journal, read a delivered file, and chart a usage overview -- and it can push
- * exactly the bytes the test wants, when it wants them:
+ * exactly the bytes/frames the test wants, when it wants them:
  *
  *   - **binary state frames** (magic `0x53`) in the one-byte-session-id envelope
  *     the host uses, with `snapshot` / `append` / `heartbeat` / `final` chosen per
- *     step and an interval that the test controls;
+ *     step and an interval that the test controls (the legacy-host fallback);
+ *   - **narrative.v1** events (`narrative.update`, `narrative.answer`),
+ *     `session.narrative` snapshots, `session.messages.narratives` and
+ *     `session.backgroundTasks` / `session.goalPlan` (the current host contract);
  *   - **events** (`session.changed`, `turn.settled`, `approval.request`, ...);
- *   - **pending interactions** that can appear while the app is on screen.
+ *   - **pending interactions** that can appear while the app is on screen;
+ *   - a **six-engine catalog** (`dsh`, `claude`, `codex`, `opencode`, `grok`,
+ *     `antigravity`) with `host.info.plugin.capabilities` including
+ *     `narrative.v1` and `delegation.portal.v1`.
+ *
+ * The two generations coexist on purpose: the old fixtures/timeline keep their
+ * exact bytes (`frames.json`) so existing tests stay green, while the new
+ * `narrative-fixtures.json` drives the current host protocol.
  *
  * Zero dependencies on purpose, like `scripts/account-mock.mjs`: the workspace
  * has no npm install step for the Android repo, and a fixture tool that needs one
@@ -40,34 +55,56 @@
  *
  * ## Layout
  *
- * `fixtures.json` is the single source of truth for what the host serves, and it is
- * committed under `app/src/androidTest/assets/mock-host/` so the same file is also
- * readable by an instrumentation test (`MockHostFixturesTest`) that decodes the
- * fixtures with the production kit code. The mock host and the test cannot drift.
+ * `fixtures.json` is the single source of truth for the legacy state-frame host and
+ * is committed under `app/src/androidTest/assets/mock-host/` so the same file is
+ * also readable by an instrumentation test (`MockHostFixturesTest`) that decodes
+ * the fixtures with the production kit code. The mock host and the test cannot
+ * drift.
  *
- * `--emit-frames <file>` writes the state frames the timeline produces, base64 in
- * JSON, for that test to decode with `StateFrameEnvelope.decode`. Regenerate after
- * editing the timeline:
+ * `narrative-fixtures.json` lives beside it and holds the `narrative.v1` host
+ * catalog/plugin capabilities, engine-prefixed sessions, a settled snapshot, a
+ * `session.messages` page (including a 64-bit `seq` literal), background tasks,
+ * goal plan, a delegated child session, and a replayable narrative timeline.
+ * By default the mock host loads `narrative-fixtures.json` from the directory of
+ * `--fixtures`; override it with `--narrative-fixtures <file>`.
+ *
+ * `--emit-frames <file>` writes the legacy state frames the timeline produces,
+ * base64 in JSON, for that test to decode with `StateFrameEnvelope.decode`.
+ * Regenerate after editing the legacy timeline:
  *
  *   node test/mock-host/mock-host.mjs --emit-frames app/src/androidTest/assets/mock-host/frames.json
  *
  * ## Driving it
  *
  *   POST /ctl/push    {"type":"state", ...one timeline step...}   push one now
+ *   POST /ctl/push    {"type":"narrative","segment":{...}}         push narrative.update now
+ *   POST /ctl/push    {"type":"narrative-answer","segmentId":"...","delta":"...","full":false,"final":false}
  *   POST /ctl/play    {"steps":[...]}                             play a list now
+ *   POST /ctl/play    {"timeline":"narrative"}                    play narrative-fixtures timeline
+ *   POST /ctl/play    {"timeline":"fixtures"}                     play legacy fixtures timeline
+ *   POST /ctl/play    {"timeline":"all"}                          play both timelines
  *   POST /ctl/pending {...PendingInteractions...}                 replace pending
+ *   POST /ctl/engines {"availability":{"codex":{"connected":false}}} change engine availability
+ *   POST /ctl/engines {"engines":[...]}                           replace engine catalog
+ *   GET  /ctl/engines                                             current engines + capabilities
  *   POST /ctl/event   {"name":"session.changed","data":{...}}     push one event
  *   POST /ctl/reset                                               forget pushed state
  *   GET  /health                                                 {"ok":true,...}
  *
- * With `--autoplay`, the timeline in the fixtures plays once when a phone connects;
- * without it, nothing is pushed until `/ctl/play` asks. `--autoplay` is the mode a
+ * With `--autoplay`, the legacy timeline in the fixtures plays once when a phone
+ * connects; `--autoplay-narrative` plays the narrative timeline instead. Without
+ * either, nothing is pushed until `/ctl/play` asks. `--autoplay` is the mode a
  * screenshot session wants: pair, look, wait, capture.
+ *
+ * 64-bit integers in fixtures (for example `"seq": 1798025100803000001`) are
+ * protected while parsing and re-emitted as raw JSON number literals, so JS
+ * Number rounding/scientific notation never reaches the wire.
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { dirname, join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 
 const PROTOCOL_VERSION = 1
@@ -109,7 +146,10 @@ function parseArgs(argv) {
     port: Number(process.env.MIZAR_MOCK_PORT ?? 19470),
     host: process.env.MIZAR_MOCK_HOST ?? '0.0.0.0',
     fixtures: 'app/src/androidTest/assets/mock-host/fixtures.json',
+    narrativeFixtures: null,
+    narrativeExplicit: false,
     autoplay: false,
+    autoplayNarrative: false,
     emitFrames: null,
     quiet: false,
   }
@@ -125,8 +165,16 @@ function parseArgs(argv) {
       case '--fixtures':
         args.fixtures = argv[++i]
         break
+      case '--narrative-fixtures':
+        args.narrativeFixtures = argv[++i]
+        args.narrativeExplicit = true
+        break
       case '--autoplay':
         args.autoplay = true
+        break
+      case '--autoplay-narrative':
+        args.autoplay = true
+        args.autoplayNarrative = true
         break
       case '--quiet':
         args.quiet = true
@@ -138,7 +186,11 @@ function parseArgs(argv) {
         args.selftest = true
         break
       case '--help':
-        console.log('usage: mock-host.mjs [--port 19470] [--host 0.0.0.0] [--fixtures file] [--autoplay] [--quiet] [--emit-frames file] [--selftest]')
+        console.log(
+          'usage: mock-host.mjs [--port 19470] [--host 0.0.0.0] [--fixtures file] ' +
+            '[--narrative-fixtures file] [--autoplay] [--autoplay-narrative] [--quiet] ' +
+            '[--emit-frames file] [--selftest]',
+        )
         process.exit(0)
         break
       default:
@@ -155,7 +207,106 @@ const log = (...parts) => {
 
 // ── fixtures ─────────────────────────────────────────────────────────────────
 
-const fixtures = JSON.parse(readFileSync(args.fixtures, 'utf8'))
+/**
+ * 64-bit JSON integers (`seq`, `anchorSeq`, ...) must stay exact on the wire.
+ *
+ * `JSON.parse` turns anything past `Number.MAX_SAFE_INTEGER` into an imprecise
+ * double, and `JSON.stringify` would then print `1798025100803000000` or a
+ * scientific notation literal. The committed fixture keeps the real JSON number
+ * literal; before parsing we wrap every out-of-safe-range integer token in a
+ * marker string, and when serializing responses we swap those markers back to
+ * bare number literals. Regular integers/floats keep their normal JSON semantics.
+ */
+const RAW_INT_PREFIX = '@@MOCK_JSON_INT:'
+const RAW_INT_SUFFIX = '@@'
+const RAW_INT_PATTERN = /"@@MOCK_JSON_INT:(-?(?:0|[1-9]\d*))@@"/g
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER)
+
+function protectBigJsonIntegers(text) {
+  let out = ''
+  let i = 0
+  let inString = false
+  while (i < text.length) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === '\\') {
+        out += text.slice(i, i + 2)
+        i += 2
+        continue
+      }
+      if (ch === '"') inString = false
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      inString = true
+      out += ch
+      i += 1
+      continue
+    }
+    if (ch === '-' || (ch >= '0' && ch <= '9')) {
+      const start = i
+      if (ch === '-') i += 1
+      while (i < text.length && text[i] >= '0' && text[i] <= '9') i += 1
+      let isFloat = false
+      if (text[i] === '.') {
+        isFloat = true
+        i += 1
+        while (i < text.length && text[i] >= '0' && text[i] <= '9') i += 1
+      }
+      if (text[i] === 'e' || text[i] === 'E') {
+        isFloat = true
+        i += 1
+        if (text[i] === '+' || text[i] === '-') i += 1
+        while (i < text.length && text[i] >= '0' && text[i] <= '9') i += 1
+      }
+      const literal = text.slice(start, i)
+      if (!isFloat) {
+        let big = null
+        try {
+          big = BigInt(literal)
+        } catch {
+          big = null
+        }
+        if (big !== null && (big > MAX_SAFE_BIGINT || big < MIN_SAFE_BIGINT)) {
+          out += JSON.stringify(`${RAW_INT_PREFIX}${literal}${RAW_INT_SUFFIX}`)
+          continue
+        }
+      }
+      out += literal
+      continue
+    }
+    out += ch
+    i += 1
+  }
+  return out
+}
+
+function parseFixtureText(text) {
+  return JSON.parse(protectBigJsonIntegers(text))
+}
+
+/** Serialize JSON while restoring protected 64-bit integers as number literals. */
+function stringifyJson(value) {
+  return JSON.stringify(value).replace(RAW_INT_PATTERN, '$1')
+}
+
+const fixtures = parseFixtureText(readFileSync(args.fixtures, 'utf8'))
+
+function narrativeFixturesPath() {
+  if (args.narrativeFixtures) return args.narrativeFixtures
+  return join(dirname(args.fixtures), 'narrative-fixtures.json')
+}
+
+const narrativeFixtureFile = narrativeFixturesPath()
+let narrativeFixtures = null
+if (existsSync(narrativeFixtureFile)) {
+  narrativeFixtures = parseFixtureText(readFileSync(narrativeFixtureFile, 'utf8'))
+} else if (args.narrativeExplicit) {
+  throw new Error(`narrative fixtures not found: ${narrativeFixtureFile}`)
+}
 
 /**
  * Resolve the fixture placeholder timestamps.
@@ -179,19 +330,227 @@ function resolveTimestamps(value, now = Date.now()) {
   return value
 }
 
+/** Default capabilities the current desktop host advertises to the phone. */
+const DEFAULT_CAPABILITIES = [
+  'narrative.v1',
+  'delegation.portal.v1',
+  'agent.skills.v1',
+  'workspace.git.v1',
+]
+
+/** The six engines the current desktop host fronts, in picker order. */
+const BUILTIN_ENGINES = [
+  { id: 'dsh', label: 'DSH', connected: true },
+  { id: 'claude', label: 'Claude Code', connected: true },
+  { id: 'codex', label: 'Codex', connected: true },
+  { id: 'opencode', label: 'OpenCode', connected: true },
+  { id: 'grok', label: 'Grok', connected: true },
+  { id: 'antigravity', label: 'Antigravity', connected: true },
+]
+
+function defaultEngineCatalog() {
+  const fromNarrative = narrativeFixtures?.host?.engines
+  if (Array.isArray(fromNarrative) && fromNarrative.length > 0) {
+    return structuredClone(fromNarrative)
+  }
+  return structuredClone(BUILTIN_ENGINES)
+}
+
+function defaultPlugin() {
+  const plugin = narrativeFixtures?.host?.plugin
+  if (plugin && typeof plugin === 'object') {
+    return {
+      id: plugin.id ?? 'dsh-mizar',
+      capabilities: Array.isArray(plugin.capabilities)
+        ? structuredClone(plugin.capabilities)
+        : [...DEFAULT_CAPABILITIES],
+    }
+  }
+  return { id: 'dsh-mizar', capabilities: [...DEFAULT_CAPABILITIES] }
+}
+
+const engineCatalog = {
+  defaults: defaultEngineCatalog(),
+  current: defaultEngineCatalog(),
+  plugin: defaultPlugin(),
+}
+
 /** Mutable host state: what a phone has seen and what the operator pushed. */
 const state = {
   pending: structuredClone(fixtures.pending ?? { approvals: [], questions: [] }),
   messages: structuredClone(fixtures.messages),
+  narratives: initialNarratives(),
   playTimer: null,
+  playTimers: [],
   scriptPlaying: false,
   autoplayed: false,
   createdAt: Date.now(),
 }
 
+// ── narrative state ──────────────────────────────────────────────────────────
+
+/** Build the mutable per-session narrative store from `narrative-fixtures.json`. */
+function initialNarratives() {
+  const map = new Map()
+  if (!narrativeFixtures) return map
+
+  const addEntry = (sessionId, entry) => {
+    if (!sessionId || !entry?.snapshot) return
+    const snapshot = structuredClone(entry.snapshot)
+    const messages = entry.messages ? structuredClone(entry.messages) : null
+    map.set(sessionId, {
+      sessionId,
+      revision: Number(snapshot.revision ?? 0),
+      segments: structuredClone(snapshot.segments ?? []),
+      activeAnswer: snapshot.activeAnswer ? structuredClone(snapshot.activeAnswer) : null,
+      provenance:
+        snapshot.provenance ?? messages?.provenance ?? entry.provenance ?? null,
+      messages,
+      backgroundTasks: entry.backgroundTasks ? structuredClone(entry.backgroundTasks) : null,
+      goalPlan: entry.goalPlan ? structuredClone(entry.goalPlan) : null,
+    })
+  }
+
+  addEntry(narrativeFixtures.sessionId, narrativeFixtures)
+  if (narrativeFixtures.delegated) {
+    addEntry(narrativeFixtures.delegated.sessionId, narrativeFixtures.delegated)
+  }
+  if (narrativeFixtures.narratives && typeof narrativeFixtures.narratives === 'object') {
+    for (const [sessionId, entry] of Object.entries(narrativeFixtures.narratives)) {
+      addEntry(sessionId, entry)
+    }
+  }
+  return map
+}
+
+/** Current engine catalog; a per-request offline list can mark engines down without mutating state. */
+function enginesFor({ offline = [] } = {}) {
+  const engines = structuredClone(engineCatalog.current)
+  const off = new Set(offline.filter(Boolean))
+  if (off.size === 0) return engines
+  return engines.map((engine) =>
+    off.has(engine.id)
+      ? { ...engine, connected: false, detail: engine.detail ?? 'disabled for this request' }
+      : engine,
+  )
+}
+
+function parseOfflineParam(url) {
+  return [...url.searchParams.getAll('offline'), ...(url.searchParams.getAll('disabled') ?? [])]
+    .flatMap((value) => value.split(','))
+    .map((value) => value.trim())
+    .filter(Boolean)
+}
+
+function currentCapabilities() {
+  return [...(engineCatalog.plugin.capabilities ?? [])]
+}
+
+function ensureNarrativeEntry(sessionId) {
+  let entry = state.narratives.get(sessionId)
+  if (!entry) {
+    entry = {
+      sessionId,
+      revision: 0,
+      segments: [],
+      activeAnswer: null,
+      provenance: null,
+      messages: null,
+      backgroundTasks: null,
+      goalPlan: null,
+    }
+    state.narratives.set(sessionId, entry)
+  }
+  return entry
+}
+
+function narrativeSegmentsFor(sessionId) {
+  const entry = state.narratives.get(sessionId)
+  if (!entry) return []
+  return resolveTimestamps(structuredClone(entry.segments ?? []))
+}
+
+/** `session.narrative` result for one session. */
+function narrativeSnapshotFor(sessionId) {
+  const entry = state.narratives.get(sessionId)
+  if (!entry) {
+    return { sessionId, revision: 0, segments: [] }
+  }
+  const snapshot = {
+    sessionId,
+    revision: entry.revision ?? 0,
+    segments: resolveTimestamps(structuredClone(entry.segments ?? [])),
+  }
+  if (entry.activeAnswer) {
+    snapshot.activeAnswer = resolveTimestamps(structuredClone(entry.activeAnswer))
+  }
+  if (entry.provenance) snapshot.provenance = structuredClone(entry.provenance)
+  return snapshot
+}
+
+function applyNarrativeUpdate(data) {
+  const sessionId = data?.sessionId
+  const segment = data?.segment
+  if (!sessionId || !segment?.segmentId) return
+  const entry = ensureNarrativeEntry(sessionId)
+  const revision = Number.isFinite(Number(data.revision))
+    ? Number(data.revision)
+    : entry.revision + 1
+  if (revision < entry.revision) return
+  entry.revision = revision
+  if (entry.activeAnswer && entry.activeAnswer.segmentId !== segment.segmentId) {
+    entry.activeAnswer = null
+  }
+  const index = entry.segments.findIndex((item) => item.segmentId === segment.segmentId)
+  const cloned = structuredClone(segment)
+  if (index >= 0) entry.segments[index] = cloned
+  else entry.segments.push(cloned)
+  if (data.provenance) entry.provenance = structuredClone(data.provenance)
+}
+
+function applyNarrativeAnswer(data) {
+  const sessionId = data?.sessionId
+  const segmentId = data?.segmentId
+  if (!sessionId || !segmentId) return
+  const entry = ensureNarrativeEntry(sessionId)
+  const delta =
+    typeof data.delta === 'string'
+      ? data.delta
+      : typeof data.text === 'string'
+        ? data.text
+        : typeof data.full === 'string'
+          ? data.full
+          : ''
+  const full =
+    typeof data.full === 'boolean'
+      ? data.full
+      : typeof data.full === 'string' && data.full.length > 0
+        ? true
+        : false
+  const final = Boolean(data.final)
+  const same = entry.activeAnswer?.segmentId === segmentId
+  const previous = same ? (entry.activeAnswer.text ?? entry.activeAnswer.delta ?? '') : ''
+  entry.activeAnswer = {
+    segmentId,
+    ...(data.turn !== undefined && data.turn !== null ? { turn: data.turn } : {}),
+    text: full ? delta : `${previous}${delta}`,
+    final,
+  }
+}
+
+function applyNarrativeEvent(name, data) {
+  if (!data || typeof data !== 'object') return
+  if (name === 'narrative.update') applyNarrativeUpdate(data)
+  else if (name === 'narrative.answer') applyNarrativeAnswer(data)
+}
+
+function narrativeTimelineSteps() {
+  return narrativeFixtures?.timeline ?? []
+}
+
 // ── protocol payloads ────────────────────────────────────────────────────────
 
-const welcome = () => ({
+const welcome = (engine = fixtures.host.engine ?? undefined) => ({
   v: PROTOCOL_VERSION,
   type: 'welcome',
   hostId: fixtures.host.hostId,
@@ -199,7 +558,7 @@ const welcome = () => ({
   protocolVersion: PROTOCOL_VERSION,
   home: fixtures.host.home,
   deviceId: fixtures.pairing.deviceId,
-  engine: fixtures.host.engine ?? undefined,
+  engine: engine ?? undefined,
 })
 
 const ok = (id, result) => ({ v: PROTOCOL_VERSION, type: 'ok', id, result })
@@ -214,10 +573,29 @@ const failure = (id, code, message, retryable = false) => ({
 const event = (name, data) => ({ v: PROTOCOL_VERSION, type: 'event', event: name, data })
 
 /** `session.list`'s rows, with the relative timestamps resolved for this run. */
-function sessions() {
+function allSessions() {
+  const raw = [...(fixtures.sessions ?? []), ...(narrativeFixtures?.sessions ?? [])]
+  const seen = new Set()
+  return raw.filter((row) => {
+    if (!row?.sessionId || seen.has(row.sessionId)) return false
+    seen.add(row.sessionId)
+    return true
+  })
+}
+
+/** `session.list`'s rows, with the relative timestamps resolved for this run. */
+function sessions(connection = null) {
   const now = Date.now()
-  const resolved = resolveTimestamps(fixtures.sessions, now)
-  return resolved.map((row) => ({
+  const resolved = resolveTimestamps(allSessions(), now)
+  const scoped = connection?.engine
+    ? resolved.filter((row) => {
+        const prefix = row.sessionId.includes(':') ? row.sessionId.split(':')[0] : null
+        if (row.engine) return row.engine === connection.engine
+        if (prefix) return prefix === connection.engine
+        return connection.engine === 'dsh'
+      })
+    : resolved
+  return scoped.map((row) => ({
     sessionId: row.sessionId,
     updatedAt: row.updatedAt,
     running: Boolean(row.running),
@@ -226,23 +604,84 @@ function sessions() {
     ...(row.cwd ? { cwd: row.cwd } : {}),
     ...(row.parentSessionId ? { parentSessionId: row.parentSessionId } : {}),
     ...(row.origin ? { origin: row.origin } : {}),
+    ...(row.engine ? { engine: row.engine } : {}),
+    ...(row.title ? { title: row.title } : {}),
+    ...(row.source ? { source: row.source } : {}),
+    ...(row.model ? { model: row.model } : {}),
+    ...(row.turnStartedAt ? { turnStartedAt: row.turnStartedAt } : {}),
+    ...(row.provenance ? { provenance: structuredClone(row.provenance) } : {}),
   }))
 }
 
 /** `session.messages`, with record times resolved for this run. */
 function messagesFor(sessionId) {
-  const fixture = fixtures.messages
-  if (fixture.sessionId !== sessionId) {
-    return { sessionId, asOfSeq: null, records: [], hasMore: false }
+  const entry = state.narratives.get(sessionId)
+  const narratives = narrativeSegmentsFor(sessionId)
+  const provenance = entry?.provenance ? structuredClone(entry.provenance) : null
+
+  // New narrative fixtures carry their own record page (with a 64-bit `seq`).
+  const narrativeMessages = entry?.messages
+  if (narrativeMessages?.sessionId === sessionId) {
+    const records = resolveTimestamps(structuredClone(narrativeMessages.records ?? []))
+    return {
+      sessionId,
+      asOfSeq: narrativeMessages.asOfSeq ?? null,
+      records,
+      hasMore: Boolean(narrativeMessages.hasMore),
+      ...(narrativeMessages.context ? { context: resolveTimestamps(structuredClone(narrativeMessages.context)) } : {}),
+      narratives,
+      ...(provenance ? { provenance } : {}),
+    }
   }
-  const records = resolveTimestamps(structuredClone(state.messages.records))
+
+  // The legacy fixtures page, still served byte-for-byte with narratives attached.
+  const fixture = fixtures.messages
+  if (fixture.sessionId === sessionId) {
+    const records = resolveTimestamps(structuredClone(state.messages.records))
+    return {
+      sessionId,
+      asOfSeq: fixture.asOfSeq ?? null,
+      records,
+      hasMore: Boolean(fixture.hasMore),
+      ...(fixture.context ? { context: fixture.context } : {}),
+      narratives,
+      ...(provenance ? { provenance } : {}),
+    }
+  }
+
   return {
     sessionId,
-    asOfSeq: fixture.asOfSeq ?? null,
-    records,
-    hasMore: Boolean(fixture.hasMore),
-    ...(fixture.context ? { context: fixture.context } : {}),
+    asOfSeq: null,
+    records: [],
+    hasMore: false,
+    narratives,
+    ...(provenance ? { provenance } : {}),
   }
+}
+
+function backgroundTasksFor(sessionId) {
+  const entry = state.narratives.get(sessionId)
+  const fixture = entry?.backgroundTasks
+  if (fixture) {
+    return {
+      sessionId,
+      tasks: resolveTimestamps(structuredClone(fixture.tasks ?? [])),
+    }
+  }
+  return { sessionId, tasks: [] }
+}
+
+function goalPlanFor(sessionId) {
+  const entry = state.narratives.get(sessionId)
+  const fixture = entry?.goalPlan
+  if (fixture) {
+    return {
+      sessionId,
+      goal: resolveTimestamps(structuredClone(fixture.goal ?? null)),
+      plan: resolveTimestamps(structuredClone(fixture.plan ?? null)),
+    }
+  }
+  return { sessionId, goal: null, plan: null }
 }
 
 function pendingInteractions() {
@@ -462,7 +901,7 @@ function writeWsFrame(socket, opcode, payload) {
 
 function sendText(connection, frame) {
   if (!connection.open) return
-  writeWsFrame(connection.socket, 0x1, Buffer.from(JSON.stringify(frame), 'utf8'))
+  writeWsFrame(connection.socket, 0x1, Buffer.from(stringifyJson(frame), 'utf8'))
 }
 
 function sendBinary(connection, bytes) {
@@ -498,8 +937,11 @@ function handleText(connection, text) {
     return
   }
   if (frame.type === 'hello') {
-    log(`hello from device ${connection.id.slice(0, 8)} (token ${String(frame.token).slice(0, 8)}..., engine ${frame.engine ?? '-'})`)
-    sendText(connection, welcome())
+    const engine = frame.engine ?? fixtures.host.engine ?? null
+    connection.engine = engine ?? null
+    connection.locale = typeof frame.locale === 'string' ? frame.locale : null
+    log(`hello from device ${connection.id.slice(0, 8)} (token ${String(frame.token).slice(0, 8)}..., engine ${frame.engine ?? '-'}, locale ${frame.locale ?? '-'})`)
+    sendText(connection, welcome(engine ?? undefined))
     return
   }
   const id = frame.id ?? null
@@ -516,11 +958,17 @@ function answer(connection, frame) {
   const payload = frame.payload ?? {}
   switch (frame.type) {
     case 'session.list':
-      return { items: sessions() }
+      return { items: sessions(connection) }
     case 'workspace.list':
       return { items: fixtures.workspaces ?? [] }
     case 'session.messages':
       return messagesFor(payload.sessionId)
+    case 'session.narrative':
+      return narrativeSnapshotFor(payload.sessionId)
+    case 'session.backgroundTasks':
+      return backgroundTasksFor(payload.sessionId)
+    case 'session.goalPlan':
+      return goalPlanFor(payload.sessionId)
     case 'session.refresh':
       return {
         messages: messagesFor(payload.sessionId),
@@ -561,7 +1009,13 @@ function answer(connection, frame) {
         hostName: fixtures.host.hostName,
         home: fixtures.host.home,
         protocolVersion: PROTOCOL_VERSION,
-        engines: fixtures.host.engines ?? [],
+        desktop: { os: process.platform === 'darwin' ? 'macOS' : process.platform, client: 'AGI Mizar (mock)' },
+        engines: enginesFor({ offline: Array.isArray(payload.offline) ? payload.offline : [] }),
+        engine: connection?.engine ?? fixtures.host.engine ?? null,
+        plugin: {
+          id: engineCatalog.plugin.id ?? 'dsh-mizar',
+          capabilities: currentCapabilities(),
+        },
       }
     case 'model.catalog':
       return fixtures.models ?? { defaultSelection: null, providers: [] }
@@ -605,9 +1059,58 @@ function answer(connection, frame) {
 
 const clients = new Set()
 
+function defaultSessionId() {
+  return fixtures.stream?.sessionId ?? fixtures.sessions?.[0]?.sessionId
+}
+
+function narrativeTimelineSessionId() {
+  return narrativeFixtures?.sessionId ?? defaultSessionId()
+}
+
+function pushNarrativeUpdate(step) {
+  const sessionId = step.sessionId ?? narrativeTimelineSessionId()
+  const entry = state.narratives.get(sessionId)
+  const revision = Number.isFinite(Number(step.revision))
+    ? Number(step.revision)
+    : (entry?.revision ?? 0) + 1
+  const segment = resolveTimestamps(structuredClone(step.segment ?? {}), Date.now())
+  const data = {
+    sessionId,
+    revision,
+    segment,
+    ...(step.provenance ? { provenance: structuredClone(step.provenance) } : {}),
+  }
+  applyNarrativeUpdate(data)
+  for (const connection of clients) sendText(connection, event('narrative.update', data))
+  log(`narrative.update ${sessionId} rev=${revision} segment=${segment.segmentId} phase=${segment.phase} -> ${clients.size} client(s)`)
+}
+
+function pushNarrativeAnswer(step) {
+  const sessionId = step.sessionId ?? narrativeTimelineSessionId()
+  const full =
+    typeof step.full === 'string' ? step.full.length > 0 : Boolean(step.full)
+  const delta =
+    typeof step.delta === 'string'
+      ? step.delta
+      : typeof step.full === 'string'
+        ? step.full
+        : ''
+  const data = {
+    sessionId,
+    segmentId: step.segmentId,
+    ...(step.turn !== undefined && step.turn !== null ? { turn: step.turn } : {}),
+    delta,
+    full,
+    final: Boolean(step.final),
+  }
+  applyNarrativeAnswer(data)
+  for (const connection of clients) sendText(connection, event('narrative.answer', data))
+  log(`narrative.answer ${sessionId} segment=${data.segmentId} delta=${JSON.stringify(delta).slice(0, 60)} full=${data.full} final=${data.final} -> ${clients.size} client(s)`)
+}
+
 /** Push one step of the scripted timeline to every connected phone. */
 function pushStep(step) {
-  const sessionId = step.sessionId ?? fixtures.stream?.sessionId ?? fixtures.sessions?.[0]?.sessionId
+  const sessionId = step.sessionId ?? defaultSessionId()
   switch (step.type) {
     case 'state': {
       const textSeq = step.flags?.includes('append') || step.flags?.includes('snapshot')
@@ -618,8 +1121,21 @@ function pushStep(step) {
       log(`state ${step.state} interval=${step.interval ?? 1} flags=${(step.flags ?? []).join('+') || '-'} text=${JSON.stringify(step.text ?? '').slice(0, 60)} -> ${clients.size} client(s)`)
       break
     }
+    case 'narrative':
+    case 'narrative-update':
+    case 'narrative.update': {
+      pushNarrativeUpdate(step)
+      break
+    }
+    case 'narrative-answer':
+    case 'narrative.answer': {
+      pushNarrativeAnswer(step)
+      break
+    }
     case 'event': {
-      for (const connection of clients) sendText(connection, event(step.name, step.data ?? {}))
+      const data = step.data ?? {}
+      applyNarrativeEvent(step.name, data)
+      for (const connection of clients) sendText(connection, event(step.name, data))
       log(`event ${step.name} -> ${clients.size} client(s)`)
       break
     }
@@ -659,13 +1175,16 @@ function playSteps(steps) {
         log('timeline finished')
       }
     }, elapsed)
+    state.playTimers.push(timer)
     state.playTimer = timer
   }
   log(`timeline: ${steps.length} step(s) over ${elapsed} ms`)
 }
 
 function stopTimeline() {
+  for (const timer of state.playTimers ?? []) clearTimeout(timer)
   if (state.playTimer) clearTimeout(state.playTimer)
+  state.playTimers = []
   state.playTimer = null
   state.scriptPlaying = false
 }
@@ -673,7 +1192,21 @@ function stopTimeline() {
 function playTimeline({ onlyOnce = true } = {}) {
   if (onlyOnce && state.autoplayed) return
   state.autoplayed = true
-  playSteps(fixtures.timeline ?? [])
+  playSteps(args.autoplayNarrative ? narrativeTimelineSteps() : fixtures.timeline ?? [])
+}
+
+function timelineStepsFor(name) {
+  switch (name) {
+    case 'narrative':
+      return narrativeTimelineSteps()
+    case 'legacy':
+    case 'fixtures':
+      return fixtures.timeline ?? []
+    case 'all':
+      return [...(fixtures.timeline ?? []), ...narrativeTimelineSteps()]
+    default:
+      return null
+  }
 }
 
 // ── HTTP: identity, pairing, control ─────────────────────────────────────────
@@ -699,7 +1232,7 @@ function readBody(request) {
 }
 
 function json(response, status, body) {
-  const text = JSON.stringify(body)
+  const text = stringifyJson(body)
   response.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(text),
@@ -718,7 +1251,8 @@ const server = createServer(async (request, response) => {
         protocolVersion: PROTOCOL_VERSION,
         pairingOpen: true,
         paired: false,
-        engines: fixtures.host.engines ?? [],
+        engines: enginesFor({ offline: parseOfflineParam(url) }),
+        plugin: { id: engineCatalog.plugin.id ?? 'dsh-mizar', capabilities: currentCapabilities() },
       })
       return
     }
@@ -747,7 +1281,13 @@ const server = createServer(async (request, response) => {
         clients: clients.size,
         pairingCode: fixtures.pairing.code,
         timelineSteps: (fixtures.timeline ?? []).length,
+        narrativeTimelineSteps: narrativeTimelineSteps().length,
+        narrativeFixtures: narrativeFixtures ? narrativeFixtureFile : null,
+        narrativeSessionId: narrativeFixtures?.sessionId ?? null,
+        engines: enginesFor().map((engine) => engine.id),
+        capabilities: currentCapabilities(),
         autoplay: args.autoplay,
+        autoplayNarrative: args.autoplayNarrative,
         playing: state.scriptPlaying,
         uptimeMs: Date.now() - state.createdAt,
       })
@@ -762,8 +1302,63 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'POST' && url.pathname === '/ctl/play') {
       const body = await readBody(request)
-      playSteps(body.steps ?? [])
-      json(response, 200, { ok: true, steps: (body.steps ?? []).length })
+      let steps
+      if (Array.isArray(body.steps)) {
+        steps = body.steps
+      } else if (typeof body.timeline === 'string') {
+        steps = timelineStepsFor(body.timeline)
+        if (!steps) {
+          json(response, 400, { error: 'unknown timeline', timeline: body.timeline })
+          return
+        }
+      } else if (body.narrative === true) {
+        steps = narrativeTimelineSteps()
+      } else {
+        steps = []
+      }
+      playSteps(steps)
+      json(response, 200, { ok: true, steps: steps.length })
+      return
+    }
+    if (request.method === 'GET' && url.pathname === '/ctl/engines') {
+      json(response, 200, {
+        engines: enginesFor(),
+        capabilities: currentCapabilities(),
+      })
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/ctl/engines') {
+      const body = await readBody(request)
+      if (Array.isArray(body.engines)) {
+        engineCatalog.current = structuredClone(body.engines)
+      }
+      const updates =
+        body.availability && typeof body.availability === 'object'
+          ? body.availability
+          : body.id
+            ? {
+                [body.id]: {
+                  ...(body.connected !== undefined ? { connected: Boolean(body.connected) } : {}),
+                  ...(body.detail !== undefined ? { detail: body.detail } : {}),
+                },
+              }
+            : null
+      if (updates) {
+        for (const [id, value] of Object.entries(updates)) {
+          const index = engineCatalog.current.findIndex((engine) => engine.id === id)
+          if (index < 0) continue
+          if (typeof value === 'boolean') {
+            const next = { ...engineCatalog.current[index], connected: value }
+            if (value) delete next.detail
+            engineCatalog.current[index] = next
+          } else if (value && typeof value === 'object') {
+            const next = { ...engineCatalog.current[index], ...value }
+            if (value.connected === true && !('detail' in value)) delete next.detail
+            engineCatalog.current[index] = next
+          }
+        }
+      }
+      json(response, 200, { ok: true, engines: enginesFor(), capabilities: currentCapabilities() })
       return
     }
     if (request.method === 'POST' && url.pathname === '/ctl/pending') {
@@ -781,6 +1376,8 @@ const server = createServer(async (request, response) => {
       stopTimeline()
       state.pending = structuredClone(fixtures.pending ?? { approvals: [], questions: [] })
       state.messages = structuredClone(fixtures.messages)
+      state.narratives = initialNarratives()
+      engineCatalog.current = structuredClone(engineCatalog.defaults)
       state.autoplayed = false
       json(response, 200, { ok: true })
       return
@@ -820,7 +1417,9 @@ if (args.selftest) {
     await runSelftest()
   } catch (error) {
     console.error('mock-host selftest: FAIL —', error?.message ?? error)
-    process.exitCode = 1
+    // A listening server keeps Node alive even with a failing exitCode; leave now
+    // so CI/scripts get the non-zero exit instead of a hung process.
+    process.exit(1)
   }
 }
 
@@ -833,20 +1432,44 @@ async function runSelftest() {
   const expect = (condition, message) => {
     if (!condition) throw new Error(message)
   }
+  const EXPECTED_ENGINE_IDS = ['dsh', 'claude', 'codex', 'opencode', 'grok', 'antigravity']
+  const postJson = async (path, body) => {
+    const response = await fetch(`${base}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    expect(response.ok, `${path} answered ${response.status}`)
+    return response.json()
+  }
 
-  // 1. Identity, the unauthenticated route pairing reads first.
+  // 1. Identity and the six-engine catalog, the unauthenticated route pairing reads first.
   const hello = await (await fetch(`${base}${HELLO_PATH}`)).json()
   expect(hello.hostId === fixtures.host.hostId, `hello hostId was ${hello.hostId}`)
   expect(hello.protocolVersion === PROTOCOL_VERSION, 'hello protocolVersion')
+  expect(
+    Array.isArray(hello.engines) && hello.engines.length === 6,
+    `hello must advertise six engines, got ${hello.engines?.length}`,
+  )
+  expect(
+    EXPECTED_ENGINE_IDS.every((id) => hello.engines.some((engine) => engine.id === id)),
+    'hello engines must include dsh/claude/codex/opencode/grok/antigravity',
+  )
+  const sampledEngine = hello.engines.find((engine) => engine.connected) ?? hello.engines[0]
+  const perRequestOffline = await (await fetch(`${base}${HELLO_PATH}?offline=${sampledEngine.id}`)).json()
+  const offlineEngine = perRequestOffline.engines?.find((engine) => engine.id === sampledEngine.id)
+  expect(offlineEngine?.connected === false, 'per-request offline query must mark the engine unavailable')
+  const unchangedEngine = hello.engines.find((engine) => engine.id === sampledEngine.id)
+  expect(
+    unchangedEngine?.connected === sampledEngine.connected,
+    'per-request offline query must not mutate the catalog',
+  )
 
   // 2. Pairing: the good code, then the refused one.
-  const pair = await (
-    await fetch(`${base}${PAIR_PATH}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: fixtures.pairing.code, protocolVersion: PROTOCOL_VERSION }),
-    })
-  ).json()
+  const pair = await postJson(PAIR_PATH, {
+    code: fixtures.pairing.code,
+    protocolVersion: PROTOCOL_VERSION,
+  })
   expect(pair.deviceToken === fixtures.pairing.deviceToken, 'pair deviceToken')
   const refused = await fetch(`${base}${PAIR_PATH}`, {
     method: 'POST',
@@ -855,7 +1478,7 @@ async function runSelftest() {
   })
   expect(refused.status === 401, `a wrong code answered ${refused.status}`)
 
-  // 3. The WebSocket: handshake, welcome, a method call, a binary state push.
+  // 3. The WebSocket: handshake, welcome, methods, narrative events, a binary state push.
   const socket = connect(port, '127.0.0.1')
   await new Promise((resolve, reject) => {
     socket.once('connect', resolve)
@@ -911,22 +1534,201 @@ async function runSelftest() {
   const secondWelcome = await nextFrame()
   expect(JSON.parse(secondWelcome.payload.toString('utf8')).type === 'welcome', 'the hello must be answered')
 
-  socket.write(
-    maskedClientFrame(
-      0x1,
-      Buffer.from(JSON.stringify({ v: 1, type: 'session.list', id: 'selftest-1' }), 'utf8'),
-    ),
-  )
-  const listFrame = await nextFrame()
-  const list = JSON.parse(listFrame.payload.toString('utf8'))
-  expect(list.type === 'ok' && list.id === 'selftest-1', 'session.list must answer ok')
-  expect(Array.isArray(list.result?.items) && list.result.items.length === fixtures.sessions.length, 'session.list item count')
+  let nextRequestId = 0
+  const call = async (type, payload = {}) => {
+    const id = `selftest-${++nextRequestId}`
+    socket.write(
+      maskedClientFrame(
+        0x1,
+        Buffer.from(JSON.stringify({ v: 1, type, id, payload }), 'utf8'),
+      ),
+    )
+    const frame = await nextFrame()
+    expect(frame.opcode === 0x1, `${type} reply must be a text frame`)
+    const raw = frame.payload.toString('utf8')
+    const parsed = JSON.parse(raw)
+    expect(parsed.type === 'ok' && parsed.id === id, `${type} must answer ok (got ${parsed.type}/${parsed.id})`)
+    return { raw, result: parsed.result }
+  }
+  const nextEvent = async (name) => {
+    const frame = await nextFrame()
+    expect(frame.opcode === 0x1, `${name} push must be a text frame`)
+    const raw = frame.payload.toString('utf8')
+    const parsed = JSON.parse(raw)
+    expect(parsed.type === 'event' && parsed.event === name, `expected ${name} event, got ${parsed.event ?? parsed.type}`)
+    return { raw, data: parsed.data }
+  }
 
-  await fetch(`${base}/ctl/push`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(frameSteps[0]),
+  const hostInfo = await call('host.info')
+  const capabilities = hostInfo.result?.plugin?.capabilities ?? []
+  expect(capabilities.includes('narrative.v1'), 'host.info.plugin.capabilities must include narrative.v1')
+  expect(capabilities.includes('delegation.portal.v1'), 'host.info.plugin.capabilities must include delegation.portal.v1')
+  const infoEngines = hostInfo.result?.engines ?? []
+  expect(infoEngines.length === 6, `host.info.engines must return six engines, got ${infoEngines.length}`)
+  expect(
+    EXPECTED_ENGINE_IDS.every((id) => infoEngines.some((engine) => engine.id === id)),
+    'host.info.engines must include all six engine ids',
+  )
+  // Control-plane availability toggle, then restore.
+  const toggled = await postJson('/ctl/engines', { availability: { codex: { connected: false, detail: 'not running' } } })
+  expect(
+    toggled.engines.find((engine) => engine.id === 'codex')?.connected === false,
+    '/ctl/engines must be able to mark an engine offline',
+  )
+  const restored = await postJson('/ctl/engines', { availability: { codex: true } })
+  expect(
+    restored.engines.find((engine) => engine.id === 'codex')?.connected === true,
+    '/ctl/engines must be able to bring an engine back',
+  )
+
+  const list = await call('session.list')
+  expect(
+    Array.isArray(list.result?.items) && list.result.items.length === allSessions().length,
+    `session.list item count (got ${list.result?.items?.length}, expected ${allSessions().length})`,
+  )
+  expect(
+    narrativeFixtures && list.result.items.some((row) => row.sessionId === narrativeFixtures.sessionId),
+    'session.list must include the narrative fixture session',
+  )
+  expect(
+    list.result.items.some((row) => row.sessionId.includes(':')),
+    'session.list must include engine-prefixed sessions',
+  )
+
+  // 4. narrative.v1 fixtures: snapshot, 64-bit seq, messages.narratives, background tasks, goal plan.
+  expect(narrativeFixtures, 'narrative-fixtures.json must exist for the default selftest')
+  const narrativeSessionId = narrativeFixtures.sessionId
+  const narrativeSnapshot = await call('session.narrative', { sessionId: narrativeSessionId })
+  expect(narrativeSnapshot.result?.sessionId === narrativeSessionId, 'session.narrative sessionId')
+  expect(narrativeSnapshot.result?.segments?.length >= 1, 'session.narrative segments must be populated')
+  expect(
+    narrativeSnapshot.raw.includes('"anchorSeq":1798025100803000001'),
+    'session.narrative must emit the 64-bit anchorSeq as an exact JSON number literal',
+  )
+  const flattenItems = (items) => (items ?? []).flatMap((item) => [item, ...flattenItems(item.children)])
+  const narratedItems = narrativeSnapshot.result.segments.flatMap((segment) => flattenItems(segment.items))
+  expect(
+    narratedItems.some((item) => item.kind === 'group' && (item.children?.length ?? 0) > 0),
+    'narrative fixture must include a group with children',
+  )
+  expect(narratedItems.some((item) => item.status === 'failed'), 'narrative fixture must include a failed item')
+  expect(narratedItems.some((item) => item.status === 'rejected'), 'narrative fixture must include a rejected item')
+
+  const messages = await call('session.messages', { sessionId: narrativeSessionId })
+  expect(messages.result?.sessionId === narrativeSessionId, 'session.messages sessionId')
+  expect(
+    Array.isArray(messages.result?.narratives) && messages.result.narratives.length >= 1,
+    'session.messages must attach narratives[]',
+  )
+  expect(
+    messages.raw.includes('"seq":1798025100803000001'),
+    'session.messages must emit the 64-bit seq as an exact JSON number literal',
+  )
+  expect(
+    !/"seq":\s*1\.798025100803e\+18/i.test(messages.raw),
+    'session.messages must not emit the 64-bit seq in scientific notation',
+  )
+
+  const backgrounds = await call('session.backgroundTasks', { sessionId: narrativeSessionId })
+  expect(
+    backgrounds.result?.sessionId === narrativeSessionId && backgrounds.result?.tasks?.length >= 1,
+    'session.backgroundTasks must return the fixture task census',
+  )
+  const goalPlan = await call('session.goalPlan', { sessionId: narrativeSessionId })
+  expect(
+    goalPlan.result?.goal?.objective && goalPlan.result?.plan?.steps?.length >= 1,
+    'session.goalPlan must return the fixture goal and plan',
+  )
+  if (narrativeFixtures.delegated) {
+    const childSnapshot = await call('session.narrative', { sessionId: narrativeFixtures.delegated.sessionId })
+    expect(
+      childSnapshot.result?.provenance?.delegationId,
+      'delegated session.narrative must include provenance',
+    )
+    expect(
+      childSnapshot.result?.activeAnswer?.text,
+      'delegated snapshot activeAnswer must decode using the desktop text field',
+    )
+  }
+
+  // 5. Pushing narrative.update / narrative.answer over /ctl/push and /ctl/play.
+  const selftestSessionId = 'dsh:mock-selftest-1'
+  await postJson('/ctl/push', {
+    type: 'narrative',
+    sessionId: selftestSessionId,
+    revision: 42,
+    segment: {
+      segmentId: 'selftest-seg-1',
+      turn: 1,
+      phase: 'running',
+      focus: '正在验证叙事推送',
+      startedAt: 1766304000000,
+      thinking: { active: true, startedAt: 1766304000000, elapsedMs: null },
+      items: [],
+    },
   })
+  const update = await nextEvent('narrative.update')
+  expect(update.data?.sessionId === selftestSessionId, 'narrative.update sessionId')
+  expect(update.data?.revision === 42, 'narrative.update revision')
+  expect(update.data?.segment?.segmentId === 'selftest-seg-1', 'narrative.update segmentId')
+
+  await postJson('/ctl/play', {
+    steps: [
+      {
+        afterMs: 0,
+        type: 'narrative-answer',
+        sessionId: selftestSessionId,
+        segmentId: 'selftest-seg-1',
+        turn: 1,
+        delta: 'Hello ',
+        full: false,
+        final: false,
+      },
+    ],
+  })
+  const delta = await nextEvent('narrative.answer')
+  expect(
+    delta.data?.sessionId === selftestSessionId &&
+      delta.data?.segmentId === 'selftest-seg-1' &&
+      delta.data?.delta === 'Hello ' &&
+      delta.data?.full === false &&
+      delta.data?.final === false,
+    'narrative.answer delta event fields',
+  )
+
+  await postJson('/ctl/push', {
+    type: 'narrative-answer',
+    sessionId: selftestSessionId,
+    segmentId: 'selftest-seg-1',
+    turn: 1,
+    delta: 'Hello world',
+    full: true,
+    final: true,
+  })
+  const finalAnswer = await nextEvent('narrative.answer')
+  expect(
+    finalAnswer.data?.delta === 'Hello world' && finalAnswer.data?.full === true && finalAnswer.data?.final === true,
+    'narrative.answer final event fields',
+  )
+
+  const liveSnapshot = await call('session.narrative', { sessionId: selftestSessionId })
+  expect(
+    liveSnapshot.result?.segments?.some((segment) => segment.segmentId === 'selftest-seg-1'),
+    'session.narrative must reflect pushed narrative.update segments',
+  )
+  expect(
+    liveSnapshot.result?.activeAnswer?.final === true &&
+      liveSnapshot.result?.activeAnswer?.text === 'Hello world',
+    'session.narrative must reflect accumulated narrative.answer text',
+  )
+  const liveMessages = await call('session.messages', { sessionId: selftestSessionId })
+  expect(
+    liveMessages.result?.narratives?.some((segment) => segment.segmentId === 'selftest-seg-1'),
+    'session.messages.narratives must include pushed narrative segments',
+  )
+
+  // 6. The legacy binary state-frame timeline still works.
+  await postJson('/ctl/push', frameSteps[0])
   const binary = await nextFrame()
   expect(binary.opcode === 0x2, 'a pushed state must be a binary frame')
   const decoded = decodeStateEnvelope(binary.payload)
@@ -942,7 +1744,11 @@ async function runSelftest() {
   clients.clear()
   server.closeAllConnections?.()
   await new Promise((resolve) => server.close(resolve))
-  console.log(`mock-host selftest: PASS — ${fixtures.sessions.length} sessions, ${frameSteps.length} scripted frame(s)`)
+  console.log(
+    `mock-host selftest: PASS — ${allSessions().length} sessions, ${frameSteps.length} legacy frame(s), ` +
+      `${narrativeTimelineSteps().length} narrative step(s), ${enginesFor().length} engines, ` +
+      `${currentCapabilities().length} capabilities`,
+  )
 }
 
 /** A masked client frame, as a browser/OkHttp writes it. */
@@ -1023,5 +1829,10 @@ if (!args.selftest && !args.emitFrames) {
     log(`  pairing code: ${fixtures.pairing.code}  (fixtures: ${args.fixtures})`)
     log(`  emulator: mizar://pair?h=10.0.2.2:${args.port}&c=${fixtures.pairing.code}&n=Mock%20Studio&v=1`)
     log(`  timeline: ${(fixtures.timeline ?? []).length} step(s), autoplay=${args.autoplay}`)
+    log(
+      narrativeFixtures
+        ? `  narrative: ${narrativeFixtureFile} (${narrativeTimelineSteps().length} step(s), session ${narrativeFixtures.sessionId ?? '-'}, ${enginesFor().length} engines)`
+        : '  narrative: none (narrative-fixtures.json not found beside --fixtures)',
+    )
   })
 }
