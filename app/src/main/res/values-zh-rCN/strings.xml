@@ -539,4 +539,26 @@
     <string name="shell_agent_detail_opencode">这台电脑上的 OpenCode 会话</string>
     <string name="shell_agent_detail_grok">这台电脑上的 Grok Build 会话</string>
     <string name="shell_agent_detail_antigravity">这台电脑上的 Antigravity CLI 会话</string>
+    <!-- 叙事过程行、过程抽屉、正式回答与对话分隔线。 -->
+    <string name="narrative_understanding">正在理解你的请求…</string>
+    <string name="narrative_waiting_approval">正在等待你的确认</string>
+    <string name="narrative_waiting_user">正在等待你的回答</string>
+    <string name="narrative_offline">连接已中断。恢复前会保留这段过程。</string>
+    <string name="narrative_show_grouped">展开合并动作</string>
+    <string name="narrative_hide_grouped">收起合并动作</string>
+    <string name="narrative_archived">已归档</string>
+    <string name="narrative_thinking_active">思考中</string>
+    <string name="narrative_thinking_elapsed">思考耗时 %1$s</string>
+    <string name="narrative_thinking_moment">思考了片刻</string>
+    <string name="narrative_effort_off">关闭</string>
+    <string name="narrative_effort_minimal">最低</string>
+    <string name="narrative_effort_low">低</string>
+    <string name="narrative_effort_medium">中</string>
+    <string name="narrative_effort_high">高</string>
+    <string name="narrative_effort_max">最高</string>
+    <string name="notice_compacting">正在压缩历史…</string>
+    <string name="notice_compacted">历史已压缩</string>
+    <string name="notice_model_changed">已切换到 %1$s</string>
+    <string name="notice_effort_changed">思考强度已设为 %1$s</string>
+    <string name="notice_model_and_effort">已切换到 %1$s · %2$s 思考强度</string>
 </resources>

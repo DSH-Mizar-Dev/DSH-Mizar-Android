@@ -553,4 +553,26 @@
     <string name="shell_agent_detail_opencode">OpenCode sessions on this computer</string>
     <string name="shell_agent_detail_grok">Grok Build conversations on this computer</string>
     <string name="shell_agent_detail_antigravity">Antigravity CLI conversations on this computer</string>
+    <!-- Narrative process rows, drawers, answers and conversation notices. -->
+    <string name="narrative_understanding">Understanding your request…</string>
+    <string name="narrative_waiting_approval">Waiting for your approval</string>
+    <string name="narrative_waiting_user">Waiting for your answer</string>
+    <string name="narrative_offline">The connection dropped. This process stays until it returns.</string>
+    <string name="narrative_show_grouped">Show grouped actions</string>
+    <string name="narrative_hide_grouped">Hide grouped actions</string>
+    <string name="narrative_archived">Archived</string>
+    <string name="narrative_thinking_active">Thinking it through</string>
+    <string name="narrative_thinking_elapsed">Thought for %1$s</string>
+    <string name="narrative_thinking_moment">Thought for a moment</string>
+    <string name="narrative_effort_off">Off</string>
+    <string name="narrative_effort_minimal">Minimal</string>
+    <string name="narrative_effort_low">Low</string>
+    <string name="narrative_effort_medium">Medium</string>
+    <string name="narrative_effort_high">High</string>
+    <string name="narrative_effort_max">Max</string>
+    <string name="notice_compacting">Compacting history…</string>
+    <string name="notice_compacted">History compacted</string>
+    <string name="notice_model_changed">Switched to %1$s</string>
+    <string name="notice_effort_changed">Reasoning set to %1$s</string>
+    <string name="notice_model_and_effort">Switched to %1$s · %2$s reasoning</string>
 </resources>

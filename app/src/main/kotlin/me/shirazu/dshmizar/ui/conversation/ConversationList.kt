@@ -51,7 +51,12 @@ import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.ui.design.mizarPerform
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.ConversationNoticeLine
+import me.shirazu.dshmizar.domain.ConversationNotices
 import me.shirazu.dshmizar.domain.LiveTurnView
+import me.shirazu.dshmizar.domain.NarrativeMapping
+import me.shirazu.dshmizar.domain.NarrativeOrphans
+import me.shirazu.dshmizar.domain.NarrativeTurnPlan
 import me.shirazu.dshmizar.ui.Format
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.Corner
@@ -64,6 +69,8 @@ import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import me.shirazu.mizar.kit.ConversationItem
 import me.shirazu.mizar.kit.ConversationTurn
+import me.shirazu.mizar.kit.DelegationProvenance
+import me.shirazu.mizar.kit.NarrativeState
 import kotlinx.coroutines.delay
 
 /**
@@ -98,6 +105,12 @@ internal fun ConversationList(
     liveTurn: LiveTurnView? = null,
     /** Branch a finished turn into a new conversation, at the turn's end log position. */
     onForkTurn: ((Long) -> Unit)? = null,
+    /** Process narrative for the open session; null/empty keeps the legacy stream path. */
+    narrative: NarrativeState? = null,
+    /** Where a delegated child session came from, when it has lineage. */
+    provenance: DelegationProvenance? = null,
+    /** Folded compaction / model / effort notice separators for the open session. */
+    notices: List<ConversationNoticeLine> = emptyList(),
 ) {
     // What the host says about the session, and how fresh the newest record is: the
     // pair decides whether a copy of a turn can still be "in flight". A stale copy is
@@ -132,9 +145,33 @@ internal fun ConversationList(
     // the stream gets a section of its own at the end. Without that it was either
     // invisible (history empty) or overwrote the previous settled turn (history had
     // one), which is the "live area never draws" half of the state-channel report.
-    val live = liveTurn
+    //
+    // A session with narrative rows draws the narrative path instead: the old
+    // state-channel stream is suppressed there so the same process is never shown
+    // twice. A host without narrative keeps the stream exactly as before.
+    val narrativeActive = NarrativeMapping.hasDisplayableNarrative(narrative)
+    val live = liveTurn.takeIf { !narrativeActive }
     val liveConsumed = live != null && state.turns.indices.any { index ->
         liveApplies(state.turns[index], live, isLast = index == state.turns.lastIndex)
+    }
+    val noticePlacement = ConversationNotices.place(state.turns, notices)
+    val ownedSegmentIds: Set<String> = if (narrativeActive) {
+        state.turns.mapIndexed { index, turn ->
+            val nextAnchor = state.turns.getOrNull(index + 1)?.orderSeq
+            NarrativeMapping.layoutFor(
+                turn = turn,
+                narrative = narrative,
+                nextAnchorSeq = nextAnchor,
+                claimsUnanchoredTail = index == state.turns.lastIndex,
+            ).ownedSegmentIds
+        }.flatten().toSet()
+    } else {
+        emptySet()
+    }
+    val orphans: NarrativeOrphans = if (narrativeActive) {
+        NarrativeMapping.orphans(narrative, state.turns, ownedSegmentIds)
+    } else {
+        NarrativeOrphans(emptyList(), emptyList())
     }
     val workflow = state.hostTools.goalPlan?.takeIf {
         state.hostTools.connected &&
@@ -162,6 +199,22 @@ internal fun ConversationList(
             }
         }
 
+        items(noticePlacement.leading, key = { "notice-leading-${it.id}" }) { line ->
+            ConversationNoticeSeparator(line)
+        }
+
+        if (narrativeActive && orphans.leading.isNotEmpty()) {
+            item(key = "narrativeLeading") {
+                NarrativeSegmentColumn(
+                    segments = orphans.leading,
+                    answers = narrative?.answers.orEmpty(),
+                    now = now,
+                    offline = state.reconnecting,
+                    onCopy = onCopy,
+                )
+            }
+        }
+
         if (state.turns.isEmpty()) {
             items(state.conversation, key = { it.id }) { item ->
                 ConversationItemView(
@@ -185,7 +238,7 @@ internal fun ConversationList(
                     onEditPrompt = onEditPrompt,
                     onRetry = onRetry,
                     highlighted = index == highlightTurn,
-                    typing = turn.id == typingTurnId,
+                    typing = !narrativeActive && turn.id == typingTurnId,
                     waiting = index == state.turns.lastIndex &&
                         (turn.isRunning || turn.isPending) &&
                         (sessionRunning || recent),
@@ -193,14 +246,34 @@ internal fun ConversationList(
                     onLoadDetail = onLoadDetail,
                     canPreviewFiles = canPreviewFiles,
                     onOpenFile = onOpenFile,
-                    live = if (liveTurn != null &&
-                        liveApplies(turn, liveTurn, isLast = index == state.turns.lastIndex)
+                    live = if (live != null &&
+                        liveApplies(turn, live, isLast = index == state.turns.lastIndex)
                     ) {
-                        liveTurn
+                        live
                     } else {
                         null
                     },
                     onForkTurn = onForkTurn,
+                    narrative = narrative,
+                    nextAnchorSeq = state.turns.getOrNull(index + 1)?.orderSeq,
+                    claimsUnanchoredTail = index == state.turns.lastIndex,
+                    notices = noticePlacement.byTurn[turn.id].orEmpty(),
+                    narrativeOffline = state.reconnecting,
+                )
+            }
+        }
+
+        // Segments the turns did not claim -- an unanchored live row after a send
+        // whose prompt has no history row yet, or a segment whose turn is ahead of
+        // the page window. Drawn once, at the bottom.
+        if (narrativeActive && orphans.tail.isNotEmpty()) {
+            item(key = "narrativeTail") {
+                NarrativeSegmentColumn(
+                    segments = orphans.tail,
+                    answers = narrative?.answers.orEmpty(),
+                    now = now,
+                    offline = state.reconnecting,
+                    onCopy = onCopy,
                 )
             }
         }
@@ -213,6 +286,10 @@ internal fun ConversationList(
             item(key = "live") {
                 ConversationStream(view = live, onCopy = onCopy)
             }
+        }
+
+        items(noticePlacement.trailing, key = { "notice-trailing-${it.id}" }) { line ->
+            ConversationNoticeSeparator(line)
         }
 
         // The very end of the page, where the scroll anchors.
@@ -275,6 +352,12 @@ private fun TurnSection(
     live: LiveTurnView? = null,
     /** Branch this turn into a new conversation, when it has ended and a boundary is known. */
     onForkTurn: ((Long) -> Unit)? = null,
+    /** Process narrative for the session; null/empty keeps the legacy history path. */
+    narrative: NarrativeState? = null,
+    nextAnchorSeq: Long? = null,
+    claimsUnanchoredTail: Boolean = false,
+    notices: List<ConversationNoticeLine> = emptyList(),
+    narrativeOffline: Boolean = false,
 ) {
     // The glow the turn index leaves behind: a wash that fades on its own, because the
     // point is to find the turn once, not to mark it. It comes up on the smooth spring
@@ -287,6 +370,18 @@ private fun TurnSection(
         label = "turnGlow",
     )
     val washTint = MaterialTheme.colorScheme.primary
+    val narrativeActive = NarrativeMapping.hasDisplayableNarrative(narrative)
+    val narrativePlan = if (narrativeActive) {
+        NarrativeMapping.planTurn(
+            turn = turn,
+            narrative = narrative,
+            nextAnchorSeq = nextAnchorSeq,
+            claimsUnanchoredTail = claimsUnanchoredTail,
+            notices = notices,
+        )
+    } else {
+        null
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -297,48 +392,101 @@ private fun TurnSection(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        turn.prompts.forEachIndexed { index, item ->
-            ConversationItemView(
-                item,
-                isLastPrompt = index == turn.prompts.size - 1,
-                onCopy = onCopy,
-                onEditPrompt = onEditPrompt,
-            )
-        }
+        if (narrativePlan != null) {
+            val lastPromptId = turn.prompts.lastOrNull()?.id
+            narrativePlan.rows.forEach { row ->
+                when (row) {
+                    is NarrativeTurnPlan.Row.Item -> {
+                        val item = row.item
+                        val isPrompt = item is ConversationItem.Message &&
+                            item.role == ConversationItem.Role.USER
+                        if (isPrompt) {
+                            ConversationItemView(
+                                item,
+                                isLastPrompt = item.id == lastPromptId,
+                                onCopy = onCopy,
+                                onEditPrompt = onEditPrompt,
+                                typing = false,
+                            )
+                        } else {
+                            RiseOnce {
+                                ConversationItemView(
+                                    item,
+                                    isLastPrompt = false,
+                                    onCopy = onCopy,
+                                    typing = false,
+                                )
+                            }
+                        }
+                    }
 
-        // Prompt, row, answer -- and the row does not move.
-        if (live != null) {
-            // The state channel owns the running turn's whole shape: status runs,
-            // streamed bodies, the live clock, and the settled header + fold. The
-            // summary row and the history steps would be a second copy of it.
-            // A settled stream still offers the fork: the history row's end position
-            // is what `session.fork` needs, and the stream view replaced that row.
-            ConversationStream(
-                view = live,
-                onCopy = onCopy,
-                onFork = forkAction(turn, onForkTurn, live),
-            )
-        } else {
-            TurnSummary(
+                    is NarrativeTurnPlan.Row.Notice -> ConversationNoticeSeparator(row.line)
+                    is NarrativeTurnPlan.Row.Segments -> NarrativeSegmentColumn(
+                        segments = row.segments,
+                        answers = row.answers,
+                        now = now,
+                        offline = narrativeOffline,
+                        onCopy = onCopy,
+                    )
+                }
+            }
+            NarrativeTurnActions(
                 turn = turn,
-                now = now,
-                onRetry = onRetry,
+                plan = narrativePlan,
                 waiting = waiting,
+                onRetry = onRetry,
                 canLoadDetail = canLoadDetail,
                 onLoadDetail = onLoadDetail,
                 onForkTurn = onForkTurn,
             )
+        } else {
+            turn.prompts.forEachIndexed { index, item ->
+                ConversationItemView(
+                    item,
+                    isLastPrompt = index == turn.prompts.size - 1,
+                    onCopy = onCopy,
+                    onEditPrompt = onEditPrompt,
+                )
+            }
 
-            turn.steps.forEach { step ->
-                RiseOnce {
-                    ConversationItemView(
-                        step,
-                        isLastPrompt = false,
-                        onCopy = onCopy,
-                        typing = typing && step.id == turn.steps.lastOrNull {
-                            it is ConversationItem.Message && it.role == ConversationItem.Role.ASSISTANT
-                        }?.id,
-                    )
+            if (notices.isNotEmpty()) {
+                notices.forEach { line -> ConversationNoticeSeparator(line) }
+            }
+
+            // Prompt, row, answer -- and the row does not move.
+            if (live != null) {
+                // The state channel owns the running turn's whole shape: status runs,
+                // streamed bodies, the live clock, and the settled header + fold. The
+                // summary row and the history steps would be a second copy of it.
+                // A settled stream still offers the fork: the history row's end position
+                // is what `session.fork` needs, and the stream view replaced that row.
+                ConversationStream(
+                    view = live,
+                    onCopy = onCopy,
+                    onFork = forkAction(turn, onForkTurn, live),
+                )
+            } else {
+                TurnSummary(
+                    turn = turn,
+                    now = now,
+                    onRetry = onRetry,
+                    waiting = waiting,
+                    canLoadDetail = canLoadDetail,
+                    onLoadDetail = onLoadDetail,
+                    onForkTurn = onForkTurn,
+                )
+
+                turn.steps.forEach { step ->
+                    RiseOnce {
+                        ConversationItemView(
+                            step,
+                            isLastPrompt = false,
+                            onCopy = onCopy,
+                            typing = typing && step.id == turn.steps.lastOrNull {
+                                it is ConversationItem.Message && it.role == ConversationItem.Role.ASSISTANT
+                            }?.id,
+                        )
+                    }
                 }
             }
         }
@@ -351,6 +499,78 @@ private fun TurnSection(
                 RiseOnce {
                     DeliveredFileCard(file) { onOpenFile(file.path, file.name) }
                 }
+            }
+        }
+    }
+}
+
+/** The compact retry/detail/fork controls a narrative turn still needs. */
+@Composable
+private fun NarrativeTurnActions(
+    turn: ConversationTurn,
+    plan: NarrativeTurnPlan,
+    waiting: Boolean,
+    onRetry: (String) -> Unit,
+    canLoadDetail: Boolean,
+    onLoadDetail: (Int) -> Unit,
+    onForkTurn: ((Long) -> Unit)?,
+) {
+    val turnLive = plan.ownedSegments.any { it.isLive }
+    val active = waiting || turn.isRunning || turnLive
+    val neverStarted = !active && turn.turn == null && turn.endedAtMillis == null &&
+        turn.steps.isEmpty() && turn.prompts.isNotEmpty()
+    val prompt = (turn.prompts.firstOrNull() as? ConversationItem.Message)?.text
+    val needsRetry = (turn.failed || neverStarted) && prompt != null
+    val turnNumber = turn.turn
+    val showsDetail = canLoadDetail && turnNumber != null &&
+        turn.steps.none { it is ConversationItem.Tool }
+    val forkClick: (() -> Unit)? = turn.endSeq
+        ?.takeIf { !active && turn.turn != null }
+        ?.let { at -> onForkTurn?.let { fork -> { fork(at) } } }
+    if (!needsRetry && !showsDetail && forkClick == null) return
+
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.End,
+    ) {
+        if (showsDetail) {
+            TextButton(
+                onClick = { onLoadDetail(turnNumber!!) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    stringResource(R.string.turn_detail),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        if (needsRetry) {
+            TextButton(
+                onClick = { onRetry(prompt.orEmpty()) },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    stringResource(R.string.retry_turn),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+        if (forkClick != null) {
+            TextButton(
+                onClick = forkClick,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            ) {
+                Text(
+                    stringResource(R.string.conv_fork_turn),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }

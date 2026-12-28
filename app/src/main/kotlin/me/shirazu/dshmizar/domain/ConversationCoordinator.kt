@@ -72,6 +72,9 @@ internal class ConversationCoordinator(
         sessionId: String,
         existingTurns: Set<Int>,
     ) -> StashConversationProjection?,
+    /** A page's narrative rows, provenance and notices, folded into the session. */
+    private val onPageNarrative: (sessionId: String, page: SessionMessagesResult, older: Boolean) -> Unit =
+        { _, _, _ -> },
 ) {
 
     /** Guards the load, and remembers a request that arrived during one. */
@@ -249,6 +252,7 @@ internal class ConversationCoordinator(
                 return 0
             }
             applyPageContext(page)
+            onPageNarrative(sessionId, page, true)
             val fresh = Conversation.items(page)
             val freshTurns = Conversation.turns(page)
             val held = store.state.value.conversation.size
@@ -294,6 +298,7 @@ internal class ConversationCoordinator(
                 )
             }.onFailure { note("turn $turn detail failed: ${it.message}") }.getOrNull() ?: return@launch
 
+            onPageNarrative(sessionId, page, true)
             val fresh = Conversation.turns(page)
             val items = Conversation.items(page)
             store.update { state ->
@@ -382,6 +387,7 @@ internal class ConversationCoordinator(
             )
         }
         applyPageContext(page)
+        onPageNarrative(forSession, page, false)
         // One line when the shape of the transcript changes, not one per poll: a
         // turn's reason is what the summary row reads, and "the row says the wrong
         // thing" is unanswerable without knowing which reason arrived.

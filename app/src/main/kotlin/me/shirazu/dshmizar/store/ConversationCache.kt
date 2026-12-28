@@ -3,6 +3,8 @@ package me.shirazu.dshmizar.store
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -104,6 +106,8 @@ class ConversationCache internal constructor(
         log = { message -> Log.i(TAG, message) },
     )
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    /** Serialise the read-modify-write cache updates of the same session. */
+    private val writeLock = Mutex()
 
     suspend fun load(hostId: String, sessionId: String): CachedConversation? = withContext(Dispatchers.IO) {
         runCatching { fileFor(hostId, sessionId).takeIf { it.isFile }?.readText() }
@@ -117,37 +121,41 @@ class ConversationCache internal constructor(
 
     /** Fold one page of records into the cache, keeping the newest [MAX_RECORDS]. */
     suspend fun record(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
-        runCatching {
-            val previous = load(hostId, sessionId)
-            // A rounded watermark cannot be merged with exact 64-bit seqs without
-            // keeping the wrong order; one full page replaces its content once.
-            val repairing = previous?.needsSeqPrecisionRepair == true
-            val merged = if (repairing) {
-                page.records.takeLast(MAX_RECORDS)
-            } else {
-                merge(previous?.messages?.records.orEmpty(), page.records)
-            }
-            val snapshot = CachedConversation(
-                messages = page.copy(records = merged, hasMore = page.hasMore),
-                stats = previous?.stats,
-                updatedAtMillis = System.currentTimeMillis(),
-                narratives = if (repairing) {
-                    page.narratives
+        writeLock.withLock {
+            runCatching {
+                val previous = load(hostId, sessionId)
+                // A rounded watermark cannot be merged with exact 64-bit seqs without
+                // keeping the wrong order; one full page replaces its content once.
+                val repairing = previous?.needsSeqPrecisionRepair == true
+                val merged = if (repairing) {
+                    page.records.takeLast(MAX_RECORDS)
                 } else {
-                    NarrativeFlow.union(previous?.narratives, page.narratives)
-                },
-                provenance = page.provenance ?: previous?.provenance,
-                seqPrecisionFixed = true,
-            )
-            write(hostId, sessionId, snapshot)
-            log("cache wrote ${merged.size} records for $sessionId")
-        }.onFailure { log("cache write failed for $sessionId: $it") }
+                    merge(previous?.messages?.records.orEmpty(), page.records)
+                }
+                val snapshot = CachedConversation(
+                    messages = page.copy(records = merged, hasMore = page.hasMore),
+                    stats = previous?.stats,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    narratives = if (repairing) {
+                        page.narratives
+                    } else {
+                        NarrativeFlow.union(previous?.narratives, page.narratives)
+                    },
+                    provenance = page.provenance ?: previous?.provenance,
+                    seqPrecisionFixed = true,
+                )
+                write(hostId, sessionId, snapshot)
+                log("cache wrote ${merged.size} records for $sessionId")
+            }.onFailure { log("cache write failed for $sessionId: $it") }
+        }
     }
 
     suspend fun recordStats(hostId: String, sessionId: String, stats: SessionStatsResult) = withContext(Dispatchers.IO) {
-        runCatching {
-            val previous = load(hostId, sessionId) ?: return@runCatching
-            write(hostId, sessionId, previous.copy(stats = stats, updatedAtMillis = System.currentTimeMillis()))
+        writeLock.withLock {
+            runCatching {
+                val previous = load(hostId, sessionId) ?: return@runCatching
+                write(hostId, sessionId, previous.copy(stats = stats, updatedAtMillis = System.currentTimeMillis()))
+            }
         }
     }
 
@@ -159,24 +167,48 @@ class ConversationCache internal constructor(
      * the operator can still read offline.
      */
     suspend fun replace(hostId: String, sessionId: String, page: SessionMessagesResult) = withContext(Dispatchers.IO) {
-        val previous = load(hostId, sessionId)
-        val repairing = previous?.needsSeqPrecisionRepair == true
-        write(
-            hostId,
-            sessionId,
-            CachedConversation(
-                messages = page,
-                stats = null,
-                updatedAtMillis = System.currentTimeMillis(),
-                narratives = if (repairing) {
-                    page.narratives
-                } else {
-                    NarrativeFlow.union(previous?.narratives, page.narratives)
-                },
-                provenance = page.provenance ?: previous?.provenance,
-                seqPrecisionFixed = true,
-            ),
-        )
+        writeLock.withLock {
+            val previous = load(hostId, sessionId)
+            val repairing = previous?.needsSeqPrecisionRepair == true
+            write(
+                hostId,
+                sessionId,
+                CachedConversation(
+                    messages = page,
+                    stats = null,
+                    updatedAtMillis = System.currentTimeMillis(),
+                    narratives = if (repairing) {
+                        page.narratives
+                    } else {
+                        NarrativeFlow.union(previous?.narratives, page.narratives)
+                    },
+                    provenance = page.provenance ?: previous?.provenance,
+                    seqPrecisionFixed = true,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Write the process rows beside an existing cached transcript.
+     *
+     * A session with no cache file yet is left alone: the first page write owns
+     * creating the file, and a narrative push must not create a transcript with no
+     * records behind it.
+     */
+    suspend fun recordNarrative(
+        hostId: String,
+        sessionId: String,
+        segments: List<TurnNarrativeSegment>?,
+        provenance: DelegationProvenance?,
+    ) = withContext(Dispatchers.IO) {
+        writeLock.withLock {
+            runCatching {
+                val previous = load(hostId, sessionId) ?: return@runCatching
+                write(hostId, sessionId, previous.replacingNarrative(segments, provenance))
+                log("cache wrote narrative for $sessionId")
+            }.onFailure { log("cache narrative write failed for $sessionId: $it") }
+        }
     }
 
     /** Forget every cached transcript for one host. */

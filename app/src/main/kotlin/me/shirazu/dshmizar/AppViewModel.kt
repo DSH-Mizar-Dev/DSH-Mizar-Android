@@ -36,8 +36,10 @@ import me.shirazu.dshmizar.domain.CONVERSATION_FULL_PAGE
 import me.shirazu.dshmizar.domain.CONVERSATION_REFRESH_PAGE
 import me.shirazu.dshmizar.domain.ConnectionMonitor
 import me.shirazu.dshmizar.domain.ConversationCoordinator
+import me.shirazu.dshmizar.domain.ConversationNoticeLine
 import me.shirazu.dshmizar.domain.ConversationPrefetch
 import me.shirazu.dshmizar.domain.ComposerInputCoordinator
+import me.shirazu.dshmizar.domain.NarrativeCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
 import me.shirazu.dshmizar.domain.ReconnectCoordinator
 import me.shirazu.dshmizar.domain.RouteOutcome
@@ -101,7 +103,11 @@ import me.shirazu.mizar.kit.Diagnosis
 import me.shirazu.mizar.kit.Diagnoses
 import me.shirazu.mizar.kit.HostInfo
 import me.shirazu.mizar.kit.DeliveredStateFrame
+import me.shirazu.mizar.kit.DelegationProvenance
 import me.shirazu.mizar.kit.FileSlice
+import me.shirazu.mizar.kit.NarrativeEvent
+import me.shirazu.mizar.kit.NarrativeReducer
+import me.shirazu.mizar.kit.NarrativeState
 import me.shirazu.mizar.kit.TurnStream
 import me.shirazu.mizar.kit.SessionMessagesCursor
 import me.shirazu.mizar.kit.SessionSyncOutcome
@@ -436,6 +442,16 @@ data class UiState(
      * transcript says, which is what it drew before the channel existed.
      */
     val liveTurn: LiveTurnView? = null,
+    /**
+     * The open session's process narrative, from `session.narrative`, history pages
+     * or live narrative pushes. Null/empty means the host or cache has none and the
+     * screen keeps the legacy state-frame path.
+     */
+    val narrative: NarrativeState? = null,
+    /** Where a delegated child session came from, when this session has lineage. */
+    val provenance: DelegationProvenance? = null,
+    /** Folded compaction / model / effort notice separators for the open session. */
+    val notices: List<ConversationNoticeLine> = emptyList(),
     /** The host's usage history for the home page, or null when it cannot be read. */
     val usageOverview: UsageHistory? = null,
     val usageLoading: Boolean = false,
@@ -524,6 +540,9 @@ data class UiState(
         attachmentBusy = false,
         seenAt = emptyMap(),
         liveTurn = null,
+        narrative = null,
+        provenance = null,
+        notices = emptyList(),
         usageOverview = null,
         usageLoading = false,
         usageUpdatedAtMillis = null,
@@ -591,6 +610,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** What the domain coordinators read and write app state through. */
     private val store = FlowStateStore(_state)
+
+    /** Per-session narrative rows, cache priming, owner isolation and refresh hints. */
+    private val narratives = NarrativeCoordinator(
+        store = store,
+        scope = viewModelScope,
+        note = ::note,
+        hostKey = { _state.value.host?.storageKey },
+        persist = { hostKey, sessionId, segments, provenance ->
+            conversationCache.recordNarrative(hostKey, sessionId, segments, provenance)
+        },
+        scheduleRefresh = { sessionId ->
+            if (_state.value.selectedSessionId == sessionId) refreshConversationQuietly()
+        },
+    )
 
     /** Host rows before stash-only inferred rows are merged into the sidebar. */
     private var hostSessionRows: List<SessionRow> = emptyList()
@@ -2949,10 +2982,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val selected = _state.value.selectedSessionId
                 if (selected != null && confirmed.any { it.sessionId == selected }) {
                     conversationCache.load(host.storageKey, selected)?.let { cached ->
+                        narratives.prime(selected, cached.narratives, cached.provenance)
                         conversation.show(cached.messages, forSession = selected)
                         cached.stats?.let { stats -> applyStats(stats.stats) }
                     }
                     conversation.applyStashRestore(selected)
+                    viewModelScope.launch { alignNarrative(selected) }
                     reload(tail = FULL_PAGE)
                     openLiveStream(selected)
                 }
@@ -3119,6 +3154,68 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         streamSession = null
         lastStreamFrameAtMillis = null
         _state.update { it.copy(liveTurn = null) }
+    }
+
+    // ── narrative.v1 ────────────────────────────────────────────────────────
+    //
+    // The current AGI Mizar host pushes narrative.update / narrative.answer
+    // instead of state frames. The reducer and models live in mizarkit; this block
+    // owns only the socket edge: decoding a live event, draining events buffered
+    // while the screen was away, and taking one optional session.narrative snapshot
+    // when a session opens or the link returns. A host without the capability
+    // answers NOT_IMPLEMENTED (null), and the legacy liveTurn path above stays in
+    // charge.
+
+    /** One live narrative frame from the connection monitor's event stream. */
+    private fun onNarrativeEvent(frame: ServerFrame.Event) {
+        val decoded = NarrativeReducer.decode(frame.name, frame.data) ?: return
+        val socket = ownership.current
+        // The connection buffers the same event before publishing it. Drain the
+        // session's buffer so an answer delta is applied once, not once live and
+        // again on the next drain.
+        val buffered = socket?.drainNarrativeEvents(decoded.sessionId).orEmpty()
+        if (buffered.isNotEmpty()) {
+            buffered.forEach(narratives::onEvent)
+        } else {
+            narratives.onEvent(decoded)
+        }
+    }
+
+    /**
+     * Cache was already shown; align the open session with the host's snapshot.
+     *
+     * Best effort by contract: a host without `session.narrative` returns null and
+     * any failure is logged without surfacing an error or clearing history.
+     */
+    private suspend fun alignNarrative(sessionId: String) {
+        if (sessionId.isEmpty()) return
+        val hostKey = _state.value.host?.storageKey ?: return
+        val socket = ownership.current ?: return
+        if (_state.value.selectedSessionId != sessionId) return
+        drainNarrative(socket, sessionId, hostKey)
+        val snapshot = runCatching { socket.sessionNarrative(sessionId) }
+            .onFailure { note("narrative snapshot failed for $sessionId: ${it.message}") }
+            .getOrNull()
+        if (_state.value.host?.storageKey != hostKey || !ownership.owns(socket)) return
+        if (_state.value.selectedSessionId != sessionId) return
+        if (snapshot != null) {
+            if (snapshot.sessionId == sessionId) {
+                narratives.onEvent(NarrativeEvent.Snapshot(snapshot))
+                note("narrative snapshot $sessionId: revision=${snapshot.revision} segments=${snapshot.segments.size}")
+            } else {
+                note("narrative snapshot for ${snapshot.sessionId} ignored while opening $sessionId")
+            }
+        } else {
+            note("narrative snapshot unavailable for $sessionId; using history")
+        }
+        drainNarrative(socket, sessionId, hostKey)
+    }
+
+    private fun drainNarrative(socket: MizarConnection, sessionId: String, hostKey: String) {
+        if (_state.value.host?.storageKey != hostKey) return
+        for (event in socket.drainNarrativeEvents(sessionId)) {
+            narratives.onEvent(event)
+        }
     }
 
     // ── usage, agents, the guide ────────────────────────────────────────────
@@ -3622,6 +3719,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 activityError = null,
             )
         }
+        // Narrative rows belong to the session that was open: switching drops them at
+        // once, and the cache prime / snapshot below repopulates the new selection.
+        narratives.select(sessionId)
         composerInput.open(composerScope())
         hostTools.sessionChanged()
         activityPanel.cancel()
@@ -3637,12 +3737,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (activeHost.isNotEmpty()) {
                 conversationCache.load(activeHost, sessionId)?.let { cached ->
                     if (_state.value.selectedSessionId == sessionId) {
+                        narratives.prime(sessionId, cached.narratives, cached.provenance)
                         conversation.show(cached.messages, forSession = sessionId)
                         cached.stats?.let { stats -> applyStats(stats.stats) }
                     }
                 }
                 conversation.applyStashRestore(sessionId)
             }
+            // Cached rows were painted first; the optional snapshot and any buffered
+            // live events align them without blocking the history page read.
+            viewModelScope.launch { alignNarrative(sessionId) }
             reload()
             refreshInteractions()
         }
@@ -3723,6 +3827,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             stash.state(storageKey)?.let { state ->
                 StashCache.projection(state, sessionId, existingTurns)
             }
+        },
+        onPageNarrative = { forSession, page, older ->
+            narratives.onPage(forSession, page, older)
         },
     )
 
@@ -3990,6 +4097,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             refreshConversation()
             return
         }
+        val selected = current.selectedSessionId
+        viewModelScope.launch { alignNarrative(selected) }
         val needsFullPage = current.conversation.isEmpty() ||
             current.conversationError != null ||
             current.statsError != null
@@ -4050,6 +4159,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             hostTools.refreshGoalPlan()
             hostTools.refreshWorkspaceGit()
             refreshConversationQuietly()
+            viewModelScope.launch { alignNarrative(sessionId) }
         } else {
             // Not on screen: the list is what shows it, and the badge is about to stop.
             viewModelScope.launch { runCatching { refreshSessionsNow() } }
@@ -4668,6 +4778,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         pollSessions = { refreshSessionsNow() },
         onEvent = { frame ->
             if (frame.name in INTERACTION_EVENTS) refreshInteractionsNow()
+            // Narrative pushes are the current host's live process/answer channel;
+            // the decoder is in the kit and applies to the event's own session.
+            if (frame.name == "narrative.update" || frame.name == "narrative.answer") {
+                onNarrativeEvent(frame)
+            }
             // The host knows when a turn ends; a connected client should be told, not
             // left to infer it from a list refresh.
             if (frame.name == "turn.settled") onTurnSettled(frame.data)

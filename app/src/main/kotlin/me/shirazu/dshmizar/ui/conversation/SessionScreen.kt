@@ -664,15 +664,17 @@ fun SessionScreen(
             }
         },
     ) { padding ->
+        val hasNarrative = me.shirazu.dshmizar.domain.NarrativeMapping
+            .hasDisplayableNarrative(state.narrative)
         Box(modifier = Modifier.padding(padding).alpha(if (positioned) 1f else 0f)) {
             when {
-                state.loadingConversation && state.conversation.isEmpty() ->
+                state.loadingConversation && state.conversation.isEmpty() && !hasNarrative ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 
-                state.conversation.isEmpty() && state.conversationError != null ->
+                state.conversation.isEmpty() && state.conversationError != null && !hasNarrative ->
                     EmptyMessage(stringResource(R.string.conversation_failed), state.conversationError)
 
-                state.conversation.isEmpty() ->
+                state.conversation.isEmpty() && !hasNarrative ->
                     EmptyMessage(stringResource(R.string.nothing_yet), stringResource(R.string.nothing_yet_body))
 
                 else -> PullToRefreshBox(
@@ -711,6 +713,9 @@ fun SessionScreen(
                                 onOpenFile = { path, name ->
                                     model.openFilePreview(path, name)
                                 },
+                                narrative = state.narrative,
+                                provenance = state.provenance,
+                                notices = state.notices,
                             )
                         }
                     }
