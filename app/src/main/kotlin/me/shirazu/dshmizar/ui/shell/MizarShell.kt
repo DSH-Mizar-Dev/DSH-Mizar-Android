@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.AppViewModel
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.ui.LocalAppPreferences
 import me.shirazu.dshmizar.ui.LocalMizarDark
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.conversation.SessionScreen
@@ -77,6 +78,13 @@ import kotlin.math.min
 fun MizarShell(model: AppViewModel, state: UiState) {
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val swipeDrawersEnabled = LocalAppPreferences.current.swipeToOpenDrawers
+    val sidePlaneWorkspaceGit = state.hostTools.workspaceGit?.takeIf {
+        state.hostTools.connected &&
+            state.hostTools.hostId == state.host?.hostId &&
+            state.hostTools.sessionId == state.selectedSessionId
+    }
+    val sidePlaneGitEntries = state.workspaceGitDetail?.entries.orEmpty()
     // Read through a state, not captured: the shell outlives a Reduce Motion switch
     // flipped while the app is open, and its next settle must honour the new value.
     val reduceMotion by androidx.compose.runtime.rememberUpdatedState(LocalReduceMotion.current)
@@ -183,7 +191,13 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                 // full width out, so opening is the list arriving.
                 .offset { IntOffset((-sidebarWidthPx * (1f - sidebarReveal)).toInt(), 0) }
                 .alpha(0.55f + 0.45f * sidebarReveal)
-                .drawerDrag(shell, sidebarWidthPx, indexWidthPx, indexEnabled = !wide),
+                .drawerDrag(
+                    shell,
+                    sidebarWidthPx,
+                    indexWidthPx,
+                    indexEnabled = !wide,
+                    swipeEnabled = swipeDrawersEnabled,
+                ),
         ) {
             Sidebar(
                 model = model,
@@ -226,7 +240,12 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                     .align(Alignment.CenterEnd)
                     .offset { IntOffset((indexWidthPx * (1f - indexReveal)).toInt(), 0) }
                     .alpha(0.55f + 0.45f * indexReveal)
-                    .drawerDrag(shell, sidebarWidthPx, indexWidthPx),
+                    .drawerDrag(
+                        shell,
+                        sidebarWidthPx,
+                        indexWidthPx,
+                        swipeEnabled = swipeDrawersEnabled,
+                    ),
             ) {
                 SidePlane(
                     page = shell.sidePage,
@@ -249,6 +268,15 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                             glowingTurn = null
                         }
                     },
+                    sessionFiles = state.sessionFiles,
+                    gitEntries = sidePlaneGitEntries,
+                    workspaceGit = sidePlaneWorkspaceGit,
+                    previewUnlocked = state.advancedFeaturesUnlocked,
+                    onOpenFile = { path, name -> model.openFilePreview(path, name) },
+                    onOpenDiff = { path -> model.openPreviewDiff(path) },
+                    onRemovePreview = { id -> model.removePreviewHistory(id) },
+                    onClearHistory = { model.clearPreviewHistory() },
+                    onLoadGitDetail = { model.loadWorkspaceGitDetail() },
                 )
                 if (indexReveal > 0f) {
                     DrawerGlass(
@@ -314,6 +342,15 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                                 glowingTurn = null
                             }
                         },
+                        sessionFiles = state.sessionFiles,
+                        gitEntries = sidePlaneGitEntries,
+                        workspaceGit = sidePlaneWorkspaceGit,
+                        previewUnlocked = state.advancedFeaturesUnlocked,
+                        onOpenFile = { path, name -> model.openFilePreview(path, name) },
+                        onOpenDiff = { path -> model.openPreviewDiff(path) },
+                        onRemovePreview = { id -> model.removePreviewHistory(id) },
+                        onClearHistory = { model.clearPreviewHistory() },
+                        onLoadGitDetail = { model.loadWorkspaceGitDetail() },
                     )
                 }
             }
@@ -340,7 +377,13 @@ fun MizarShell(model: AppViewModel, state: UiState) {
                 modifier = Modifier
                     .fillMaxSize()
                     .offset { IntOffset((if (p >= 0f) sidebarWidthPx * p else indexWidthPx * p).toInt(), 0) }
-                    .drawerDrag(shell, sidebarWidthPx, indexWidthPx, indexEnabled = !wide)
+                    .drawerDrag(
+                        shell,
+                        sidebarWidthPx,
+                        indexWidthPx,
+                        indexEnabled = !wide,
+                        swipeEnabled = swipeDrawersEnabled,
+                    )
                     .then(
                         if (reveal > 0.5f) {
                             Modifier.clickable(
@@ -390,6 +433,7 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.Conversat
     // for a path clip while a drawer is actually out.
     val shape = ContinuousCornerShape(corner)
     val drawerSide = if (progress >= 0f) DrawerSide.LEFT else DrawerSide.RIGHT
+    val swipeDrawersEnabled = LocalAppPreferences.current.swipeToOpenDrawers
 
     Box(
         modifier = Modifier
@@ -413,7 +457,13 @@ private fun androidx.compose.foundation.layout.BoxWithConstraintsScope.Conversat
             // A console card's rim is a lit edge, not a hard outline; at rest it
             // falls back to the ordinary outline colour.
             .cardRim(reveal, dark, shape)
-            .drawerDrag(shell, sidebarWidthPx, indexWidthPx, indexEnabled),
+            .drawerDrag(
+                shell,
+                sidebarWidthPx,
+                indexWidthPx,
+                indexEnabled,
+                swipeEnabled = swipeDrawersEnabled,
+            ),
     ) {
         // Keyed on the session, which is what makes every piece of state inside
         // belong to the session it was filled from: the draft, the scroll anchor,
@@ -504,7 +554,15 @@ private fun Modifier.drawerDrag(
     // A wide screen keeps the index standing as a column: there is no index
     // drawer to open, so a leftward drag means nothing.
     indexEnabled: Boolean = true,
-): Modifier = this.pointerInput(sidebarWidthPx, indexWidthPx, indexEnabled) {
+    // The operator's switch: off leaves the drawer buttons and capsules working,
+    // but takes the sideways pan off the conversation.
+    swipeEnabled: Boolean = true,
+): Modifier = if (!swipeEnabled) this else this.pointerInput(
+    sidebarWidthPx,
+    indexWidthPx,
+    indexEnabled,
+    swipeEnabled,
+) {
     val sidebarWidth = sidebarWidthPx.coerceAtLeast(1f)
     val indexWidth = indexWidthPx.coerceAtLeast(1f)
     awaitEachGesture {

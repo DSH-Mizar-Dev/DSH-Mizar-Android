@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P1 集成：Remote 委派跳转的临时提示。前缀 integration_。 -->
+<resources>
+    <string name="integration_delegation_unavailable">此委派会话当前无法从此处打开。</string>
+    <string name="integration_delegation_host_unavailable">这台电脑尚未在本机配对。</string>
+    <string name="integration_delegation_engine_unavailable">这台电脑无法切换到该引擎。</string>
+</resources>

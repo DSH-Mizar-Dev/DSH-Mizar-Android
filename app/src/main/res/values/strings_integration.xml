@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- P1 integration: transient notices for Remote delegation hops. Prefix: integration_. -->
+<resources>
+    <string name="integration_delegation_unavailable">That delegated session is not available from here.</string>
+    <string name="integration_delegation_host_unavailable">That computer is not paired on this phone.</string>
+    <string name="integration_delegation_engine_unavailable">This computer cannot switch to that agent.</string>
+</resources>

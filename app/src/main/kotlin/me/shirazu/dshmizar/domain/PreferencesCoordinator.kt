@@ -365,6 +365,13 @@ internal class PreferencesCoordinator(
     }
 }
 
+/**
+ * Which engine a `push.register` represents: the bound catalog target first, then
+ * the welcome frame's engine, then the host's default `dsh`.
+ */
+internal fun pushRegistrationEngine(catalog: AgentCatalog, welcomeEngine: String?): String =
+    catalog.current?.engine?.wireName ?: welcomeEngine ?: "dsh"
+
 /** The stored spelling back into the enum; an unknown value follows the system. */
 internal fun String.toThemeMode(): ThemeMode =
     when (lowercase()) {

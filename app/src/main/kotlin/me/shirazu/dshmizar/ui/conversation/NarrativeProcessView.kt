@@ -92,6 +92,7 @@ internal fun NarrativeSegmentColumn(
     offline: Boolean = false,
     onCopy: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    initialExpanded: Boolean = false,
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (segment in segments) {
@@ -101,6 +102,7 @@ internal fun NarrativeSegmentColumn(
                 answerStreaming = !answer?.text.isNullOrBlank() && answer?.final == false && segment.isLive,
                 now = now,
                 offline = offline,
+                initialExpanded = initialExpanded,
             )
             val text = answer?.text.orEmpty()
             if (text.isNotBlank()) {
@@ -124,6 +126,7 @@ internal fun NarrativeProcessRow(
     offline: Boolean = false,
     modifier: Modifier = Modifier,
     drawerMaxHeight: androidx.compose.ui.unit.Dp = NarrativeDrawerMaxHeight,
+    initialExpanded: Boolean = false,
 ) {
     val headline = remember(segment.phase, segment.focus, segment.summary) {
         narrativeHeadline(segment)
@@ -141,11 +144,15 @@ internal fun NarrativeProcessRow(
     val canExpand = segment.items.isNotEmpty() || segment.thinking != null
     if (headlineResolved.isEmpty() && !canExpand && !(offline && segment.isLive)) return
 
-    var expanded by remember(segment.segmentId) { mutableStateOf(false) }
+    // `initialExpanded` seeds the first composition only. After that the operator's
+    // own expand/collapse state wins; recomposition never overwrites it.
+    var expanded by remember(segment.segmentId) { mutableStateOf(initialExpanded) }
+    var wasAnswerStreaming by remember(segment.segmentId) { mutableStateOf(answerStreaming) }
     // As the formal answer starts streaming, yield the drawer space to it. A later
     // manual open stays open because this only runs on the transition.
     LaunchedEffect(answerStreaming) {
-        if (answerStreaming && expanded) expanded = false
+        if (answerStreaming && !wasAnswerStreaming && expanded) expanded = false
+        wasAnswerStreaming = answerStreaming
     }
     val reduceMotion = me.shirazu.dshmizar.ui.design.LocalReduceMotion.current
     val chevron by animateFloatAsState(

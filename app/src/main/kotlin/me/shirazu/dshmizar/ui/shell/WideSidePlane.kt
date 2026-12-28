@@ -51,6 +51,7 @@ fun WideSidePlane(
     onOpenDiff: (path: String) -> Unit = {},
     onRemovePreview: (id: String) -> Unit = {},
     onClearHistory: () -> Unit = {},
+    onLoadGitDetail: () -> Unit = {},
 ) {
     var page by remember { mutableStateOf(SidePage.TURNS) }
     // Only read the children's names when their legacy page is actually in front,
@@ -75,5 +76,6 @@ fun WideSidePlane(
         onOpenDiff = onOpenDiff,
         onRemovePreview = onRemovePreview,
         onClearHistory = onClearHistory,
+        onLoadGitDetail = onLoadGitDetail,
     )
 }

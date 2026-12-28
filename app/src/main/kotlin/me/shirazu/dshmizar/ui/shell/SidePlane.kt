@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -84,7 +85,11 @@ fun SidePlane(
     onOpenDiff: (path: String) -> Unit = {},
     onRemovePreview: (id: String) -> Unit = {},
     onClearHistory: () -> Unit = {},
+    onLoadGitDetail: () -> Unit = {},
 ) {
+    LaunchedEffect(page, state.selectedSessionId) {
+        if (page == SidePage.FILES) onLoadGitDetail()
+    }
     val selectedSessionRoot = state.sessions
         .firstOrNull { it.sessionId == state.selectedSessionId }
         ?.cwd

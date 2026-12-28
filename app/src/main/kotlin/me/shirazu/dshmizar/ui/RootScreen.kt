@@ -86,6 +86,7 @@ import me.shirazu.mizar.kit.account.AuthUri
 @Composable
 fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Unit) {
     val state by model.state.collectAsState()
+    val appPreferences by model.appPreferences.collectAsState()
 
     // An effect, not an `if` in the composition. Pairing is a side effect that spends
     // a single-use code, and running it inline meant every recomposition between the
@@ -105,9 +106,11 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
     }
 
     SideEffect { MizarHapticsState.enabled = state.hapticsEnabled }
+    MizarTheme(mode = state.themeMode, accentTint = appPreferences.accentTint) {
     CompositionLocalProvider(
         LocalHapticsEnabled provides state.hapticsEnabled,
         me.shirazu.dshmizar.ui.design.LocalSlowTypewriter provides state.slowTypewriter,
+        LocalAppPreferences provides appPreferences,
     ) {
     // The order of the first screens is the gate's whole design: read the stored
     // session, walk the guide, sign in, then let the phases have the window. The
@@ -363,6 +366,7 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
                 modifier = Modifier.zIndex(20f),
             )
         }
+    }
     }
     }
 }

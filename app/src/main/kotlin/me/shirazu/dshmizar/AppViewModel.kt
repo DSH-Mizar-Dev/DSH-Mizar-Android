@@ -20,6 +20,8 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
@@ -62,7 +64,14 @@ import me.shirazu.dshmizar.domain.LiveTurnCoordinator
 import me.shirazu.dshmizar.domain.FlowStateStore
 import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
 import me.shirazu.dshmizar.domain.HostPromptEnhancement
+import me.shirazu.dshmizar.domain.DelegationRouting
 import me.shirazu.dshmizar.domain.HostToolsCoordinator
+import me.shirazu.dshmizar.domain.PendingDelegationSelection
+import me.shirazu.dshmizar.domain.SessionAttachmentPreview
+import me.shirazu.dshmizar.domain.SessionBackgroundTaskCache
+import me.shirazu.dshmizar.domain.SessionGitCoordinator
+import me.shirazu.dshmizar.domain.SocketSessionGitLink
+import me.shirazu.dshmizar.domain.cachedTranscriptFile
 import me.shirazu.dshmizar.domain.SettingsCoordinator
 import me.shirazu.dshmizar.domain.StashCoordinator
 import me.shirazu.dshmizar.domain.StashDeferredReason
@@ -70,7 +79,9 @@ import me.shirazu.dshmizar.domain.SocketActivityLink
 import me.shirazu.dshmizar.domain.SocketHostToolsLink
 import me.shirazu.dshmizar.domain.SocketSettingsLink
 import me.shirazu.dshmizar.domain.PreferencesCoordinator
+import me.shirazu.dshmizar.domain.pushRegistrationEngine
 import me.shirazu.dshmizar.domain.storedPreferences
+import me.shirazu.dshmizar.push.PushRegistrationPayload
 import me.shirazu.dshmizar.push.PushTokens
 import me.shirazu.dshmizar.push.AndroidPushNotifications
 import me.shirazu.dshmizar.push.PushPairIdentity
@@ -84,6 +95,7 @@ import me.shirazu.dshmizar.store.FileAgentSkillStore
 import me.shirazu.dshmizar.store.SharedPreferencesComposerDraftStore
 import me.shirazu.dshmizar.store.ConversationCache
 import me.shirazu.dshmizar.store.EncryptedAccountStore
+import me.shirazu.dshmizar.store.PreferencesStore
 import me.shirazu.mizar.kit.account.AccountClient
 import me.shirazu.mizar.kit.account.AccountIdentity
 import me.shirazu.mizar.kit.account.AccountNotice
@@ -117,6 +129,7 @@ import me.shirazu.mizar.kit.SessionMessagesCursor
 import me.shirazu.mizar.kit.SessionSyncOutcome
 import me.shirazu.mizar.kit.SessionSyncRequest
 import me.shirazu.mizar.kit.UsageOverview as HostUsageOverview
+import me.shirazu.dshmizar.domain.AccentTint
 import me.shirazu.dshmizar.domain.AgentCatalog
 import me.shirazu.dshmizar.domain.AgentEngine
 import me.shirazu.dshmizar.domain.AgentScoping
@@ -124,7 +137,10 @@ import me.shirazu.dshmizar.domain.AgentSurface
 import me.shirazu.dshmizar.domain.AgentSwitchCoordinator
 import me.shirazu.dshmizar.domain.AgentSwitchPolicy
 import me.shirazu.dshmizar.domain.AgentTarget
+import me.shirazu.dshmizar.domain.AppPreferences
 import me.shirazu.dshmizar.domain.HostAgent
+import me.shirazu.dshmizar.domain.NotificationContentFilterMode
+import me.shirazu.dshmizar.domain.ReadingScale
 import me.shirazu.dshmizar.domain.LiveTurnView
 import me.shirazu.dshmizar.domain.OnboardingStorageKeys
 import me.shirazu.dshmizar.domain.OnboardingVersion
@@ -163,10 +179,21 @@ import me.shirazu.mizar.kit.RelayTier
 import me.shirazu.mizar.kit.label
 import me.shirazu.mizar.kit.ProtocolLog
 import me.shirazu.mizar.kit.SyncProgress
+import me.shirazu.mizar.kit.DeliveredFile
 import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.PermissionCatalog
+import me.shirazu.mizar.kit.PreviewHistoryStore
+import me.shirazu.mizar.kit.PreviewTarget
 import me.shirazu.mizar.kit.QuestionAnswer
+import me.shirazu.mizar.kit.RemoteDelegationDecision
+import me.shirazu.mizar.kit.RemoteDelegationEndpoint
+import me.shirazu.mizar.kit.RemoteDelegationPortal
 import me.shirazu.mizar.kit.SessionActivityResult
+import me.shirazu.mizar.kit.SessionBackgroundTask
+import me.shirazu.mizar.kit.SessionFilesSnapshot
+import me.shirazu.mizar.kit.WorkspaceGitDetail
+import me.shirazu.mizar.kit.WorkspaceGitFileDiff
+import me.shirazu.mizar.kit.WorkspaceGitFileEntry
 import me.shirazu.mizar.kit.SessionIndex
 import me.shirazu.mizar.kit.SessionIndexStore
 import me.shirazu.mizar.kit.SessionListResult
@@ -372,6 +399,23 @@ data class UiState(
     val modelChoice: Map<String, ModelSelection> = emptyMap(),
     /** Goal, plan, Git, skills and one-shot rewrite state for the live host. */
     val hostTools: HostToolsUiState = HostToolsUiState(),
+    /** The open session's files page: delivered + modified outputs and preview history. */
+    val sessionFiles: SessionFilesSnapshot = SessionFilesSnapshot.EMPTY,
+    /** Detailed working-tree list for the open session; null until loaded / on old hosts. */
+    val workspaceGitDetail: WorkspaceGitDetail? = null,
+    val workspaceGitDetailLoading: Boolean = false,
+    val workspaceGitDetailError: String? = null,
+    /** The selected changed file's patch, shared by the Git card and preview diff. */
+    val workspaceGitDiff: WorkspaceGitFileDiff? = null,
+    val workspaceGitDiffPath: String? = null,
+    val workspaceGitDiffLoading: Boolean = false,
+    val workspaceGitDiffError: String? = null,
+    /** A full-screen unified diff opened from a file preview or a files-page row. */
+    val previewDiffOpen: Boolean = false,
+    /** Background tasks of the open session, merged without terminal regressions. */
+    val backgroundTasks: List<SessionBackgroundTask> = emptyList(),
+    /** A transient Remote-delegation hop message shown above the conversation. */
+    val delegationNotice: String? = null,
     /** The model a session started from the home screen should begin on. */
     val newSessionModel: ModelSelection? = null,
     val problem: String? = null,
@@ -504,6 +548,18 @@ data class UiState(
 
     val advancedFeaturesUnlocked: Boolean get() = isSelfHosted || account.isPaid || isLocalNetwork
 
+    /**
+     * The detailed Git list/diff gate. Never on the on-device local kernel; otherwise
+     * only a paid account, a LAN link or a self-hosted relay may request it.
+     */
+    val gitDetailUnlocked: Boolean
+        get() = me.shirazu.mizar.kit.workspaceGitDetailUnlocked(
+            isLocalAgent = localAgentActive,
+            isPaid = account.isPaid,
+            isLocalNetwork = isLocalNetwork,
+            isSelfHosted = isSelfHosted,
+        )
+
     /** Drop every view of the previous computer/account scope. Preferences survive. */
     fun withoutHostScope(): UiState = copy(
         phase = Phase.UNPAIRED,
@@ -549,6 +605,17 @@ data class UiState(
         newestSeq = null,
         isLocalNetwork = false,
         lanScanning = false,
+        sessionFiles = SessionFilesSnapshot.EMPTY,
+        workspaceGitDetail = null,
+        workspaceGitDetailLoading = false,
+        workspaceGitDetailError = null,
+        workspaceGitDiff = null,
+        workspaceGitDiffPath = null,
+        workspaceGitDiffLoading = false,
+        workspaceGitDiffError = null,
+        previewDiffOpen = false,
+        backgroundTasks = emptyList(),
+        delegationNotice = null,
         activity = null,
         activityExpanded = false,
         activityLoading = false,
@@ -570,6 +637,38 @@ data class UiState(
     )
 }
 
+private data class SessionFilesFoldKey(
+    val sessionId: String?,
+    val hostId: String?,
+    val turns: List<ConversationTurn>,
+    val narrative: NarrativeState?,
+    val sessionCwd: String?,
+    val hostHome: String?,
+    val gitEntries: List<WorkspaceGitFileEntry>?,
+    val previewOpen: Boolean,
+    val previewSessionId: String?,
+    val previewHostId: String?,
+    val previewPath: String,
+    val previewLoading: Boolean,
+    val previewFailure: FilePreviewFailure?,
+    val previewCached: Boolean,
+)
+
+/** Drop the session-scoped P1 integration values when an engine/host scope is replaced. */
+private fun UiState.clearedSessionIntegration(): UiState = copy(
+    sessionFiles = SessionFilesSnapshot.EMPTY,
+    workspaceGitDetail = null,
+    workspaceGitDetailLoading = false,
+    workspaceGitDetailError = null,
+    workspaceGitDiff = null,
+    workspaceGitDiffPath = null,
+    workspaceGitDiffLoading = false,
+    workspaceGitDiffError = null,
+    previewDiffOpen = false,
+    backgroundTasks = emptyList(),
+    delegationNotice = null,
+)
+
 /**
  * The app's one state holder.
  *
@@ -590,8 +689,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val credentials: CredentialStore = EncryptedCredentialStore(application)
     private val activity = ActivityStore(application)
+    private val preferenceStore = PreferencesStore(application)
     private val indexStore: SessionIndexStore = FileSessionIndexStore(application)
     private val conversationCache = ConversationCache(application)
+    /** Remembered preview history per session; footprint only, never cache bytes. */
+    private val previewHistoryStore = PreviewHistoryStore.file(
+        File(application.filesDir, "preview-history.json"),
+    )
+    /** Background-task lists per session, merged without terminal regressions. */
+    private val backgroundTaskCache = SessionBackgroundTaskCache()
     private val skillCache = FileAgentSkillStore(application)
     private val stashFileStore = StashFileStore(File(application.filesDir, "MizarStash"))
     private val stash = StashCoordinator(
@@ -624,7 +730,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         appVersion = BuildConfig.VERSION_NAME,
     )
 
-    private val _state = MutableStateFlow(storedPreferences(activity, activity))
+    private val _state = MutableStateFlow(storedPreferences(preferenceStore, activity))
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     /** What the domain coordinators read and write app state through. */
@@ -702,7 +808,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** The settings switches; see [PreferencesCoordinator]. */
-    private val preferences = PreferencesCoordinator(store, activity)
+    private val preferences = PreferencesCoordinator(store, preferenceStore)
+
+    /** The typed preference snapshot the settings screen and shell collect. */
+    val appPreferences: StateFlow<AppPreferences> = preferences.appPreferences
 
     init {
         // The live update's stop button is a broadcast: it reaches this model through
@@ -775,6 +884,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * within the same second. One job, replaced never, keeps the two from fighting.
      */
     private var quietRefreshJob: Job? = null
+
+    /** One optional `session.backgroundTasks` read at a time for the open session. */
+    private var backgroundTasksJob: Job? = null
+
+    /** A Remote-delegation hop waiting for a host/engine switch to finish before selecting. */
+    private var pendingDelegation: PendingDelegationSelection? = null
 
     // ── conversation prefetch ────────────────────────────────────────────────
     //
@@ -1427,6 +1542,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         it
                     }
                 }
+                if (hostId != null) rememberPreviewHistory(sessionId, hostId, path)
                 return@launch
             }
 
@@ -1489,7 +1605,70 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it
                 }
             }
+            if (docxFailure == null && hostId != null) {
+                rememberPreviewHistory(sessionId, hostId, path)
+            }
         }
+    }
+
+    /**
+     * Remember a host file the operator opened, and refresh the session files page.
+     * Only called from [openFilePreview]; locally sent attachments never pass here.
+     */
+    private fun rememberPreviewHistory(sessionId: String, hostId: String, path: String) {
+        val target = SessionAttachmentPreview.previewTarget(sessionId, hostId, path)
+        previewHistoryStore.remember(target)
+        refreshSessionFiles()
+    }
+
+    /** Drop one preview-history footprint; cached bytes and the open sheet are untouched. */
+    fun removePreviewHistory(id: String) {
+        val sessionId = _state.value.selectedSessionId ?: return
+        if (previewHistoryStore.remove(id, sessionId)) refreshSessionFiles()
+    }
+
+    /** Forget this session's preview history; cached bytes are untouched. */
+    fun clearPreviewHistory() {
+        val sessionId = _state.value.selectedSessionId ?: return
+        previewHistoryStore.clear(sessionId)
+        refreshSessionFiles()
+    }
+
+    /**
+     * Re-fold the open session's files page.
+     *
+     * The readable cache only ever holds the currently open preview's request
+     * directory, so `cachedIds` is empty unless that preview is the live one.
+     */
+    private fun refreshSessionFiles() {
+        val current = _state.value
+        val sessionId = current.selectedSessionId
+        val hostId = current.host?.hostId
+        val history = if (sessionId != null) previewHistoryStore.list(sessionId) else emptyList()
+        val snapshot = SessionAttachmentPreview.aggregateSessionFiles(
+            turns = current.turns,
+            narrative = current.narrative,
+            history = history,
+            sessionId = sessionId,
+            hostId = hostId,
+            cachedIds = SessionAttachmentPreview.activePreviewCacheIds(current.filePreview),
+            workspaceRoot = sessionWorkspaceRoot(current),
+            gitPaths = current.workspaceGitDetail?.entries?.map { it.path }.orEmpty(),
+        )
+        if (snapshot != _state.value.sessionFiles) {
+            _state.update { state ->
+                if (state.selectedSessionId != sessionId || state.host?.hostId != hostId) state
+                else state.copy(sessionFiles = snapshot)
+            }
+        }
+    }
+
+    /** The selected session's own directory, else the host home. */
+    private fun sessionWorkspaceRoot(state: UiState): String? {
+        val selected = state.selectedSessionId
+        val cwd = state.sessions.firstOrNull { it.sessionId == selected }
+            ?.cwd?.trim()?.takeIf { it.isNotEmpty() }
+        return cwd ?: state.welcome?.home?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun retryFilePreview() {
@@ -1502,6 +1681,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeFilePreview() {
         filePreviewGeneration += 1
         val source = _state.value.filePreview.sourceFile
+        gitDetail.closePreviewDiff()
         _state.update { it.copy(filePreview = FilePreviewUiState()) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -1569,6 +1749,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    /** Retry a PDF page that failed to render; a successful page is never re-rendered. */
+    fun retryPdfPage(pageIndex: Int) {
+        val preview = _state.value.filePreview
+        if (!preview.open || preview.kind != FilePreviewKind.PDF) return
+        if (pageIndex !in preview.pdfFailedPages) return
+        val requestId = preview.requestId
+        _state.update {
+            if (it.filePreview.requestId != requestId) it
+            else it.copy(
+                filePreview = it.filePreview.copy(
+                    pdfFailedPages = it.filePreview.pdfFailedPages - pageIndex,
+                ),
+            )
+        }
+        loadPdfPage(pageIndex)
     }
 
     /**
@@ -2015,6 +2212,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         stopWatchers()
         ownership.release(previous)
         hostTools.onDisconnected()
+        gitDetail.onDisconnected()
+        clearBackgroundTasks(clearCache = true)
         if (previous != null) {
             if (unregisterPush) {
                 viewModelScope.launch {
@@ -2155,6 +2354,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
             is RouteOutcome.Lost -> {
                 val address = host.authority ?: host.baseUrl
+                pendingDelegation = null
                 ownership.recordFailure(
                     outcome.failure,
                     outcome.endpoint ?: host.endpoints.lastOrNull(),
@@ -2581,6 +2781,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isLive = { ownership.owns(socket) },
             onFailed = { message ->
                 hostTools.onDisconnected()
+                gitDetail.onDisconnected()
+                clearBackgroundTasks(clearCache = true)
                 beginReconnect(host, message)
             },
         )
@@ -2769,10 +2971,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * one machine's conversations under another machine's name.
      */
     fun openHost(hostId: String) {
+        openHostInternal(hostId, pending = null)
+    }
+
+    private fun openHostInternal(hostId: String, pending: PendingDelegationSelection?) {
         abortAgentSwitch()
+        pendingDelegation = pending
+        gitDetail.clear()
         invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
-            val host = credentials.loadAll().firstOrNull { it.storageKey == hostId } ?: return@launch
+            val host = credentials.loadAll().firstOrNull { it.storageKey == hostId }
+            if (host == null) {
+                pendingDelegation = null
+                return@launch
+            }
             _state.update {
                 it.withoutHostScope().copy(
                     host = host,
@@ -2781,6 +2993,256 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             composerInput.open(null)
             connect(host)
+        }
+    }
+
+    // ── Remote delegation hops ──────────────────────────────────────────────
+
+    /**
+     * Follow a delegation target or a provenance return arrow.
+     *
+     * The hop decision is the pure [RemoteDelegationPortal.decide]; this method
+     * only executes it: same host/engine selects directly, same host other engine
+     * goes through [chooseAgent] and remembers the session to select after the
+     * switch, another paired host switches host and then resumes the pending hop,
+     * an offline host opens its cached transcript read-only when one exists, and
+     * otherwise the current screen stays put with a transient notice.
+     */
+    fun openDelegation(endpoint: RemoteDelegationEndpoint) {
+        if (endpoint.sessionId.isBlank()) {
+            showDelegationNotice(string(R.string.integration_delegation_unavailable))
+            return
+        }
+        val current = _state.value
+        val currentHostId = current.host?.hostId
+        val currentEngine = currentEngineWire()
+        val endpointHostId = endpoint.hostId?.trim()?.takeIf { it.isNotEmpty() }
+        val destinationHost = endpointHostId?.let { id ->
+            current.hosts.firstOrNull {
+                it.hostId == id || it.storageKey == id || it.accountDesktopId == id
+            } ?: current.host?.takeIf {
+                it.hostId == id || it.storageKey == id || it.accountDesktopId == id
+            }
+        }
+        val sameHost = endpointHostId == null ||
+            endpointHostId == currentHostId ||
+            (destinationHost != null && current.host?.storageKey == destinationHost.storageKey)
+        val hostOnline = if (sameHost) {
+            ownership.current != null
+        } else {
+            destinationHost?.let(::hostOnlineForDelegation) == true
+        }
+        val cacheHost = destinationHost ?: if (endpointHostId == null) current.host else null
+        val cacheRoot = File(getApplication<Application>().filesDir, "conversation-cache")
+        val cacheAvailable = cacheHost != null &&
+            cachedTranscriptFile(cacheRoot, cacheHost.storageKey, endpoint.sessionId).isFile
+        val decision = RemoteDelegationPortal.decide(
+            currentHostId = currentHostId,
+            currentEngine = currentEngine,
+            destination = endpoint,
+            hostOnline = hostOnline,
+            cacheAvailable = cacheAvailable,
+        )
+        when (decision) {
+            is RemoteDelegationDecision.SelectSession -> {
+                pendingDelegation = null
+                _state.update { it.copy(delegationNotice = null) }
+                if (decision.archived && ownership.current == null) {
+                    // Archived and offline: the cached transcript is read-only.
+                    _state.update { it.copy(offlineBrowser = true) }
+                }
+                selectSession(decision.sessionId)
+            }
+
+            is RemoteDelegationDecision.SwitchEngine -> {
+                val target = DelegationRouting.agentTargetFor(decision.engine, effectiveTarget())
+                if (target == null) {
+                    showDelegationNotice(string(R.string.integration_delegation_engine_unavailable))
+                    return
+                }
+                if (target == effectiveTarget()) {
+                    pendingDelegation = null
+                    _state.update { it.copy(delegationNotice = null) }
+                    selectSession(decision.sessionId)
+                    return
+                }
+                if (current.localAgentActive) {
+                    showDelegationNotice(string(R.string.integration_delegation_engine_unavailable))
+                    return
+                }
+                pendingDelegation = PendingDelegationSelection(
+                    hostId = currentHostId,
+                    engine = decision.engine,
+                    sessionId = decision.sessionId,
+                    archived = decision.archived,
+                )
+                chooseAgent(target)
+            }
+
+            is RemoteDelegationDecision.SwitchHost -> {
+                val targetHost = destinationHost
+                if (targetHost == null) {
+                    showDelegationNotice(string(R.string.integration_delegation_host_unavailable))
+                    return
+                }
+                if (DelegationRouting.agentTargetFor(decision.engine, null) == null) {
+                    showDelegationNotice(string(R.string.integration_delegation_engine_unavailable))
+                    return
+                }
+                openHostInternal(
+                    targetHost.storageKey,
+                    pending = PendingDelegationSelection(
+                        hostId = targetHost.hostId,
+                        engine = decision.engine,
+                        sessionId = decision.sessionId,
+                        archived = decision.archived,
+                    ),
+                )
+            }
+
+            is RemoteDelegationDecision.OpenOfflineCache -> openDelegationOfflineCache(
+                hostId = decision.hostId,
+                engine = decision.engine,
+                sessionId = decision.sessionId,
+                hostName = decision.hostName,
+            )
+
+            is RemoteDelegationDecision.StayOffline -> showDelegationNotice(
+                RemoteDelegationPortal.offlineNotice(decision.hostName),
+            )
+        }
+    }
+
+    /** Follow the provenance card's return arrow back to the caller session. */
+    fun returnFromDelegation(provenance: DelegationProvenance?) {
+        if (provenance == null) return
+        openDelegation(RemoteDelegationPortal.endpoint(provenance))
+    }
+
+    fun dismissDelegationNotice() {
+        _state.update { if (it.delegationNotice == null) it else it.copy(delegationNotice = null) }
+    }
+
+    private fun showDelegationNotice(text: String) {
+        _state.update { it.copy(delegationNotice = text) }
+    }
+
+    private fun currentEngineWire(): String {
+        val state = _state.value
+        return state.agentCatalog.current?.engine?.wireName
+            ?: state.welcome?.engine?.takeIf { it.isNotBlank() }
+            ?: effectiveTarget().engine.wireName
+    }
+
+    private fun hostOnlineForDelegation(host: PairedHost): Boolean {
+        val desktops = _state.value.account.desktops
+        if (desktops.isEmpty()) return true
+        val desktop = desktops.firstOrNull {
+            it.deviceId == host.accountDesktopId ||
+                it.deviceId == host.hostId ||
+                it.name == host.hostName
+        }
+        return desktop?.online ?: true
+    }
+
+    /**
+     * Best-effort resume after a host connection or engine switch completes.
+     * A failed switch clears the pending hop; a matching active host/engine selects
+     * the remembered session; a host that just connected with the wrong engine
+     * starts the switch next.
+     */
+    private fun resumePendingDelegation() {
+        val pending = pendingDelegation ?: return
+        val state = _state.value
+        val hostId = state.host?.hostId
+        val engine = currentEngineWire()
+        if (!DelegationRouting.shouldSelectAfterSwitch(pending, hostId, engine)) {
+            if (state.phase != Phase.READY) return
+            val target = DelegationRouting.agentTargetFor(pending.engine, effectiveTarget())
+            if (target == null) {
+                pendingDelegation = null
+                showDelegationNotice(string(R.string.integration_delegation_engine_unavailable))
+                return
+            }
+            if (target != effectiveTarget() && agentSwitches.active == null) {
+                chooseAgent(target)
+            }
+            return
+        }
+        if (pending.archived && ownership.current == null) {
+            _state.update { it.copy(offlineBrowser = true) }
+        }
+        pendingDelegation = null
+        selectSession(pending.sessionId)
+    }
+
+    private fun openDelegationOfflineCache(
+        hostId: String,
+        engine: String,
+        sessionId: String,
+        hostName: String,
+    ) {
+        viewModelScope.launch {
+            val current = _state.value
+            val host = current.hosts.firstOrNull {
+                it.hostId == hostId || it.storageKey == hostId || it.accountDesktopId == hostId
+            } ?: current.host?.takeIf {
+                it.hostId == hostId || it.storageKey == hostId || it.accountDesktopId == hostId
+            } ?: loadScopedHosts().firstOrNull {
+                it.hostId == hostId || it.storageKey == hostId || it.accountDesktopId == hostId
+            }
+            if (host == null) {
+                showDelegationNotice(string(R.string.integration_delegation_host_unavailable))
+                return@launch
+            }
+            val cacheRoot = File(getApplication<Application>().filesDir, "conversation-cache")
+            if (!cachedTranscriptFile(cacheRoot, host.storageKey, sessionId).isFile) {
+                showDelegationNotice(RemoteDelegationPortal.offlineNotice(hostName))
+                return@launch
+            }
+            val targetEngine = AgentEngine.fromWire(engine)
+                ?: AgentEngine.fromWire(currentEngineWire())
+                ?: AgentEngine.DSH
+            val target = DelegationRouting.agentTargetFor(engine, effectiveTarget())
+                ?: AgentTarget.forConnection(targetEngine)
+            abortAgentSwitch()
+            reconnect.cancel()
+            resetEngineScopedRuntime()
+            invalidateConnectionScope(unregisterPush = false)
+            activity.setAgentEngine(target.engine)
+            activity.setAgentSurface(AgentSwitchPolicy.storedSurface(target.engine, target.surface))
+            val directory = loadCachedAgentDirectory(host, target)
+            val cachedRows = directory?.sessions.orEmpty().let { rows ->
+                if (rows.any { it.sessionId == sessionId }) {
+                    rows
+                } else {
+                    listOf(
+                        SessionRow(
+                            sessionId = sessionId,
+                            updatedAt = 0.0,
+                            running = false,
+                            blank = false,
+                            agentAvailable = false,
+                        ),
+                    ) + rows
+                }
+            }
+            applyCachedDirectory(
+                host = host,
+                target = target,
+                directory = AgentSwitchPolicy.CachedDirectory(
+                    sessions = cachedRows,
+                    titles = directory?.titles.orEmpty(),
+                    workspacePaths = directory?.workspacePaths.orEmpty(),
+                    workspaces = directory?.workspaces.orEmpty(),
+                    hasDirectory = true,
+                ),
+                phase = Phase.FAILED,
+                offlineBrowser = true,
+            )
+            browsingOfflineAgent = true
+            selectSession(sessionId)
+            showDelegationNotice(RemoteDelegationPortal.offlineCacheNotice(hostName))
         }
     }
 
@@ -3034,13 +3496,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (selected != null) {
             val rowRunning = list.items.firstOrNull { it.sessionId == selected }?.running == true
             val lastInFlight = _state.value.turns.lastOrNull()?.let { it.isRunning || it.isPending } == true
-            if (!rowRunning && lastInFlight) refreshConversationQuietly()
+            if (!rowRunning && lastInFlight) {
+                refreshConversationQuietly()
+                refreshBackgroundTasks()
+                gitDetail.refreshLoaded()
+            }
             // The transcript becomes the settled turn's owner as soon as the host says
             // the turn is over; keeping the live copy too would draw the answer twice.
             if (!rowRunning) dropCaughtUpLiveTurn(selected)
         }
         announceFinishedTurns(list.items)
         liveTurn.sync(list.items)
+        // A delegation hop that crossed hosts resumes before the last-session restore,
+        // so the remembered last session cannot open on top of the delegated one.
+        if (agentSwitches.active == null) resumePendingDelegation()
         // The screen opens on what was last read, once: after that the operator is in
         // control of where they are.
         index.restoreLastSession()
@@ -3762,6 +4231,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefetchJob?.cancel()
         prefetchJob = null
         hostTools.onDisconnected()
+        gitDetail.clear()
+        clearBackgroundTasks(clearCache = true)
         composerInput.open(null)
     }
 
@@ -3772,6 +4243,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (active != null) agentSwitches.finish(active)
         agentSwitchOrigin = null
         agentSwitchForceReload = false
+        pendingDelegation = null
         if (_state.value.agentSwitch != null) {
             _state.update { it.copy(agentSwitch = null) }
         }
@@ -3872,7 +4344,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 attachmentCapabilities = null,
                 attachmentBusy = false,
                 account = current.account.copy(desktopsLoading = false, desktopsError = null),
-            )
+            ).clearedSessionIntegration()
         }
         index.regroup()
         composerInput.open(composerScope())
@@ -3902,7 +4374,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 workspaces = directory.workspaces,
                 problem = null,
                 agentCatalog = current.agentCatalog.copy(current = normalized),
-            )
+            ).clearedSessionIntegration()
         }
         index.regroup()
         composerInput.open(null)
@@ -3985,7 +4457,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 phase = Phase.CONNECTING,
                 problem = null,
                 offlineBrowser = false,
-            )
+            ).clearedSessionIntegration()
         }
         directoryReady = false
         engineSessionRows = emptyList()
@@ -4154,6 +4626,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun clearSelectedSessionForScope() {
+        backgroundTasksJob?.cancel()
+        backgroundTasksJob = null
+        gitDetail.sessionChanged()
         _state.update {
             it.copy(
                 selectedSessionId = null,
@@ -4167,6 +4642,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 statsError = null,
                 pending = null,
                 newestSeq = null,
+                backgroundTasks = emptyList(),
+                sessionFiles = SessionFilesSnapshot.EMPTY,
+                delegationNotice = null,
                 activity = null,
                 activityExpanded = false,
                 activityLoading = false,
@@ -4463,12 +4941,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         originalTarget: AgentTarget?,
         forceReload: Boolean,
     ) {
-        if (_state.value.localAgentActive) return
+        if (_state.value.localAgentActive) {
+            pendingDelegation = null
+            return
+        }
         val normalized = AgentSwitchPolicy.normalized(target)
-        val ticket = agentSwitches.begin(normalized) ?: return
+        val ticket = agentSwitches.begin(normalized)
+        if (ticket == null) {
+            pendingDelegation = null
+            return
+        }
         val host = _state.value.host
         if (host == null) {
             agentSwitches.finish(ticket)
+            pendingDelegation = null
             _state.update {
                 it.copy(
                     agentSwitch = AgentSwitchUiState(
@@ -4496,6 +4982,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (!agentSwitches.isCurrent(ticket)) return@launch
             if (agentSwitches.finish(ticket)) {
                 agentSwitchJob = null
+                pendingDelegation = DelegationRouting.pendingAfterSwitchResult(
+                    pendingDelegation,
+                    succeeded = error == null,
+                )
                 if (error != null) {
                     _state.update {
                         it.copy(
@@ -4510,6 +5000,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     agentSwitchOrigin = null
                     agentSwitchForceReload = false
                     _state.update { it.copy(agentSwitch = null) }
+                    resumePendingDelegation()
                 }
             }
         }
@@ -4534,6 +5025,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (ui.running || ui.error == null) return
         agentSwitchOrigin = null
         agentSwitchForceReload = false
+        pendingDelegation = null
         _state.update { it.copy(agentSwitch = null) }
     }
 
@@ -4689,7 +5181,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     turns = emptyList(),
                     stats = null,
                     phase = Phase.CONNECTING,
-                )
+                ).clearedSessionIntegration()
             }
             if (host != null) {
                 connect(host)
@@ -4723,7 +5215,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         turns = emptyList(),
                         stats = null,
                         phase = if (remoteHost == null) Phase.UNPAIRED else Phase.CONNECTING,
-                    )
+                    ).clearedSessionIntegration()
                 }
                 if (remoteHost != null) connect(remoteHost)
             }
@@ -4855,6 +5347,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(seenAt = it.seenAt + (sessionId to now)) }
             }
         }
+        backgroundTasksJob?.cancel()
+        backgroundTasksJob = null
+        gitDetail.sessionChanged()
         _state.update {
             it.copy(
                 selectedSessionId = sessionId,
@@ -4868,6 +5363,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 statsError = null,
                 pending = null,
                 newestSeq = null,
+                backgroundTasks = backgroundTaskCache.tasksFor(sessionId),
+                delegationNotice = null,
                 activity = null,
                 activityExpanded = false,
                 activityLoading = false,
@@ -4886,6 +5383,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // live turn, switching to one replays whatever the host kept for it.
         openLiveStream(sessionId)
         if (sessionId == null) return
+        refreshBackgroundTasks()
         viewModelScope.launch {
             // What was on screen last time, before the first round trip: opening a
             // session offline shows its conversation rather than an empty card.
@@ -5058,6 +5556,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun showComposerNotice(notice: ComposerNotice) = composerInput.showNotice(notice)
 
     fun beginComposerDictation() {
+        if (!appPreferences.value.holdToDictateEnabled) return
         val composer = _state.value.composer
         dictation.begin(composer.selectionStart, composer.selectionEnd)
     }
@@ -5162,9 +5661,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val dictation = ComposerDictation(
         context = getApplication(),
         onPhase = composerInput::setDictationPhase,
-        onEdit = { edit -> applyComposerEdit(edit) },
+        onEdit = ::onDictationEdit,
         onNotice = composerInput::showNotice,
     )
+
+    /**
+     * Apply a recognized utterance, and submit it when the operator asked for
+     * dictation auto-send. The running test matches the session screen so a running
+     * turn follows the same steer/queue rule as a typed message.
+     */
+    private fun onDictationEdit(edit: ComposerEdit) {
+        val applied = applyComposerEdit(edit)
+        if (!applied || !appPreferences.value.dictationAutoSend) return
+        submitComposer(composerRunning())
+    }
+
+    private fun composerRunning(): Boolean {
+        val current = _state.value
+        val sessionRunning = current.sessions
+            .firstOrNull { it.sessionId == current.selectedSessionId }
+            ?.running == true
+        val lastTurn = current.turns.lastOrNull()
+        val newestAt = current.conversation.lastOrNull()?.atMillis
+        val recent = me.shirazu.dshmizar.ui.conversation.isRecent(newestAt, System.currentTimeMillis())
+        val inFlight = lastTurn != null &&
+            (lastTurn.isRunning || lastTurn.isPending) &&
+            (sessionRunning || recent)
+        return sessionRunning || inFlight
+    }
 
     private val localEnhancementModel: ComposerLocalModel = MlKitComposerLocalModel()
 
@@ -5227,6 +5751,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     reload(tail = REFRESH_PAGE, afterSeq = _state.value.newestSeq)
                     refreshInteractionsNow()
                 }
+                refreshBackgroundTasks()
+                gitDetail.refreshLoaded()
                 lastRefreshAt = System.currentTimeMillis()
             } finally {
                 _state.update { it.copy(refreshing = false) }
@@ -5249,6 +5775,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The state channel restarts from an empty interval after a reconnect; the
         // journal replay is what puts the running turn back on screen.
         openLiveStream(current.selectedSessionId)
+        refreshBackgroundTasks()
+        gitDetail.refreshLoaded()
         if (current.selectedSessionId == null) {
             refreshConversation()
             return
@@ -5300,6 +5828,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     reload(tail = REFRESH_PAGE, afterSeq = _state.value.newestSeq)
                 }
                 refreshSessionsNow()
+                if (_state.value.selectedSessionId == sessionId) {
+                    refreshBackgroundTasks()
+                    gitDetail.refreshLoaded()
+                }
             }.onFailure { note("quiet refresh failed: ${it.message}") }
             if (_state.value.selectedSessionId == sessionId) lastRefreshAt = System.currentTimeMillis()
         }
@@ -5314,6 +5846,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (current.selectedSessionId == sessionId) {
             hostTools.refreshGoalPlan()
             hostTools.refreshWorkspaceGit()
+            refreshBackgroundTasks()
+            gitDetail.refreshLoaded()
             refreshConversationQuietly()
             viewModelScope.launch { alignNarrative(sessionId) }
         } else {
@@ -5363,6 +5897,77 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         link = { ownership.current?.let { socket -> SocketHostToolsLink(socket) } },
         skillStore = skillCache,
     )
+
+    /** Detailed working-tree list and per-file diff; gated before any request. */
+    private val gitDetail = SessionGitCoordinator(
+        store = store,
+        scope = viewModelScope,
+        epoch = { ownership.currentEpoch },
+        link = { ownership.current?.let { socket -> SocketSessionGitLink(socket) } },
+        unlocked = { _state.value.gitDetailUnlocked },
+        describe = { error -> messageOf(error, addressOf()) },
+    )
+
+    /** Load the detailed working-tree list for the open session. */
+    fun loadWorkspaceGitDetail(force: Boolean = false) = gitDetail.loadDetail(force)
+
+    /** Load one changed file's unified diff. */
+    fun loadWorkspaceGitDiff(path: String) = gitDetail.loadDiff(path)
+
+    /** Open the full-screen diff reader for one path (from preview or files page). */
+    fun openPreviewDiff(path: String) = gitDetail.openPreviewDiff(path)
+
+    /** Close only the diff reader; any open preview sheet stays where it was. */
+    fun closePreviewDiff() = gitDetail.closePreviewDiff()
+
+    /** Retry the currently selected diff path. */
+    fun retryWorkspaceGitDiff() = gitDetail.retryDiff()
+
+    // ── background tasks ────────────────────────────────────────────────────
+    //
+    // One optional read per session open / refresh / settled turn. The host's old
+    // answer (null) hides the card; merged frames never walk a settled task back
+    // to running, and each session keeps its own cached list.
+
+    /** Re-read `session.backgroundTasks` for the open session. */
+    fun refreshBackgroundTasks() {
+        val current = _state.value
+        val sessionId = current.selectedSessionId ?: return
+        val socket = ownership.current ?: return
+        val hostKey = current.host?.storageKey
+        val requestEpoch = ownership.currentEpoch
+        backgroundTasksJob?.cancel()
+        backgroundTasksJob = viewModelScope.launch {
+            val frame = try {
+                socket.backgroundTasks(sessionId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                // A transient failure keeps the last known list; only an explicit
+                // null from an older host hides the card.
+                return@launch
+            }
+            if (_state.value.selectedSessionId != sessionId ||
+                _state.value.host?.storageKey != hostKey ||
+                ownership.currentEpoch != requestEpoch ||
+                !ownership.owns(socket)
+            ) {
+                return@launch
+            }
+            val merged = backgroundTaskCache.apply(sessionId, frame)
+            _state.update {
+                if (it.selectedSessionId != sessionId) it else it.copy(backgroundTasks = merged)
+            }
+        }
+    }
+
+    /** Drop the open session's background-task list and its per-session cache. */
+    private fun clearBackgroundTasks(clearCache: Boolean = true) {
+        backgroundTasksJob?.cancel()
+        backgroundTasksJob = null
+        if (clearCache) backgroundTaskCache.clear()
+        _state.update { if (it.backgroundTasks.isEmpty()) it else it.copy(backgroundTasks = emptyList()) }
+    }
 
     /** Probe the actual AICore feature state without treating an unknown as support. */
     fun probeComposerEnhancement() {
@@ -5598,19 +6203,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             // The stored copy first (written by the token callback), and a fresh
             // request only when there is none: a build with no Firebase project
             // answers `null` and nothing else changes.
-            val token = PushTokens.current(context) ?: PushTokens.refresh(context)
+            val token = runCatching {
+                PushTokens.current(context) ?: PushTokens.refresh(context)
+            }.getOrNull()
             if (token != null) {
+                val activeEngine = pushRegistrationEngine(
+                    _state.value.agentCatalog,
+                    _state.value.welcome?.engine,
+                )
                 runCatching {
                     socket.call<JsonObject>(
                         "push.register",
-                        buildJsonObject {
-                            put("token", token)
-                            // Android has no APNs environment, and the relay routes on
-                            // this field: without it the token would be sent to Apple.
-                            put("platform", "android")
-                            put("locale", java.util.Locale.getDefault().toLanguageTag())
-                            put("androidPushVersion", 1)
-                        },
+                        PushRegistrationPayload.build(
+                            token = token,
+                            locale = java.util.Locale.getDefault().toLanguageTag(),
+                            mutedKinds = preferences.effectiveMutedKinds(activeEngine),
+                        ),
                     )
                 }
             }
@@ -5677,13 +6285,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Remember the quiet-hours switch; the announcer reads the store directly. */
     fun setQuietHours(on: Boolean) = preferences.setQuietHours(on)
 
-    fun setNotifyCompleted(on: Boolean) = preferences.setNotifyCompleted(on)
+    fun setNotifyCompleted(on: Boolean) {
+        preferences.setNotifyCompleted(on)
+        refreshPushRegistration()
+    }
 
-    fun setNotifyInterrupted(on: Boolean) = preferences.setNotifyInterrupted(on)
+    fun setNotifyInterrupted(on: Boolean) {
+        preferences.setNotifyInterrupted(on)
+        refreshPushRegistration()
+    }
 
-    fun setNotifyQuestions(on: Boolean) = preferences.setNotifyQuestions(on)
+    fun setNotifyQuestions(on: Boolean) {
+        preferences.setNotifyQuestions(on)
+        refreshPushRegistration()
+    }
 
-    fun setNotifyApprovals(on: Boolean) = preferences.setNotifyApprovals(on)
+    fun setNotifyApprovals(on: Boolean) {
+        preferences.setNotifyApprovals(on)
+        refreshPushRegistration()
+    }
 
     fun setHapticsEnabled(on: Boolean) = preferences.setHapticsEnabled(on)
 
@@ -5691,6 +6311,73 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Whether a message typed mid-turn should steer instead of waiting for the end. */
     fun setSteerByDefault(on: Boolean) = preferences.setSteerByDefault(on)
+
+    // ── reading, composer and notification fine-tuning ─────────────────────
+
+    fun setReadingScale(scale: ReadingScale) = preferences.setReadingScale(scale)
+
+    fun setWrapCodeBlocks(on: Boolean) = preferences.setWrapCodeBlocks(on)
+
+    fun setTypewriterStreaming(on: Boolean) = preferences.setTypewriterStreaming(on)
+
+    fun setExpandThinkingByDefault(on: Boolean) = preferences.setExpandThinkingByDefault(on)
+
+    fun setAccentTint(tint: AccentTint) = preferences.setAccentTint(tint)
+
+    fun setHoldToDictateEnabled(on: Boolean) = preferences.setHoldToDictateEnabled(on)
+
+    fun setDictationAutoSend(on: Boolean) = preferences.setDictationAutoSend(on)
+
+    fun setScrollDismissesKeyboard(on: Boolean) = preferences.setScrollDismissesKeyboard(on)
+
+    fun setAutoFocusComposerOnOpen(on: Boolean) = preferences.setAutoFocusComposerOnOpen(on)
+
+    fun setSwipeToOpenDrawers(on: Boolean) = preferences.setSwipeToOpenDrawers(on)
+
+    fun setEngineNotificationsEnabled(engine: String, enabled: Boolean) {
+        preferences.setEngineNotificationsEnabled(engine, enabled)
+        refreshPushRegistration()
+    }
+
+    fun setEngineMuted(engine: String, muted: Boolean) {
+        preferences.setEngineMuted(engine, muted)
+        refreshPushRegistration()
+    }
+
+    fun setMutedEngines(engines: Set<String>) {
+        preferences.setMutedEngines(engines)
+        refreshPushRegistration()
+    }
+
+    fun setNotificationFilterMode(mode: NotificationContentFilterMode) {
+        preferences.setNotificationFilterMode(mode)
+        refreshPushRegistration()
+    }
+
+    fun setMutedKeywords(keywords: List<String>) {
+        preferences.setMutedKeywords(keywords)
+        refreshPushRegistration()
+    }
+
+    fun addMutedKeyword(keyword: String) {
+        preferences.addMutedKeyword(keyword)
+        refreshPushRegistration()
+    }
+
+    fun removeMutedKeyword(keyword: String) {
+        preferences.removeMutedKeyword(keyword)
+        refreshPushRegistration()
+    }
+
+    /**
+     * Re-send `push.register` after a notification preference changed. The write is
+     * already committed; a missing socket or a failed call stays best-effort and
+     * must never roll the preference back.
+     */
+    private fun refreshPushRegistration() {
+        if (ownership.current == null) return
+        runCatching { registerPush() }
+    }
 
     /**
      * Prefer the local network over the relay, like iOS 0.9.4's transfer setting.
@@ -6231,6 +6918,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The sheet body needs the coordinator itself (list, detail, submit). */
     internal val surveysCoordinator: SurveyCoordinator get() = surveys
+
+    init {
+        // Keep the session files page folded whenever the open session's turns,
+        // narrative, workspace Git paths, host or active preview cache change.
+        viewModelScope.launch {
+            store.state
+                .map { state ->
+                    SessionFilesFoldKey(
+                        sessionId = state.selectedSessionId,
+                        hostId = state.host?.hostId,
+                        turns = state.turns,
+                        narrative = state.narrative,
+                        sessionCwd = state.sessions
+                            .firstOrNull { it.sessionId == state.selectedSessionId }
+                            ?.cwd,
+                        hostHome = state.welcome?.home,
+                        gitEntries = state.workspaceGitDetail?.entries,
+                        previewOpen = state.filePreview.open,
+                        previewSessionId = state.filePreview.sessionId,
+                        previewHostId = state.filePreview.hostId,
+                        previewPath = state.filePreview.path,
+                        previewLoading = state.filePreview.loading,
+                        previewFailure = state.filePreview.failure,
+                        previewCached = SessionAttachmentPreview
+                            .activePreviewCacheIds(state.filePreview)
+                            .isNotEmpty(),
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { refreshSessionFiles() }
+        }
+    }
 
     private companion object {
         /** The synthetic host id the on-device agent reports as. */

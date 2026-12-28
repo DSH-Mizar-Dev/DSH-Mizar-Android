@@ -97,6 +97,7 @@ import me.shirazu.dshmizar.domain.HostPromptEnhanceIntent
 import me.shirazu.mizar.kit.ContextPressure
 import me.shirazu.mizar.kit.ModelRouting
 import me.shirazu.mizar.kit.WorkspaceGitStatus
+import me.shirazu.dshmizar.ui.LocalAppPreferences
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.modelLabel
 import me.shirazu.dshmizar.ui.design.LocalReduceMotion
@@ -165,11 +166,20 @@ internal fun Composer(
 ) {
     var focused by remember { mutableStateOf(false) }
     val focusRequester = remember { FocusRequester() }
+    val appPreferences = LocalAppPreferences.current
     val fieldValue = remember(input.draft, input.selectionStart, input.selectionEnd) {
         TextFieldValue(
             text = input.draft,
             selection = TextRange(input.selectionStart, input.selectionEnd),
         )
+    }
+    // "Focus the composer when a conversation opens": this composable is per session,
+    // so the first composition is the open. The input.focusRequest path still handles
+    // explicit focus requests from dictation or message edits.
+    LaunchedEffect(Unit) {
+        if (appPreferences.autoFocusComposerOnOpen) {
+            runCatching { focusRequester.requestFocus() }
+        }
     }
     LaunchedEffect(input.focusRequest) {
         if (input.focusRequest > 0) focusRequester.requestFocus()
@@ -264,7 +274,7 @@ internal fun Composer(
                         .padding(start = 20.dp),
                 )
             }
-            if (dictationSupported) {
+            if (dictationSupported && appPreferences.holdToDictateEnabled) {
                 DictationButton(
                     active = input.dictationPhase != me.shirazu.dshmizar.ComposerDictationPhase.IDLE,
                     onStart = onDictationStart,

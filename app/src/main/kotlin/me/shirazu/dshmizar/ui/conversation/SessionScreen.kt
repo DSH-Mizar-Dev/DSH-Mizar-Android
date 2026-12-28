@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
@@ -38,7 +37,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -63,16 +64,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -81,7 +87,9 @@ import me.shirazu.dshmizar.FilePreviewPolicy
 import me.shirazu.dshmizar.ComposerNotice
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.domain.SessionAttachmentPreview
 import me.shirazu.dshmizar.stageAttachment
+import me.shirazu.dshmizar.ui.LocalAppPreferences
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.AnchoredPopover
 import me.shirazu.dshmizar.ui.design.Glass
@@ -94,6 +102,7 @@ import me.shirazu.dshmizar.ui.design.glassCapsule
 import me.shirazu.dshmizar.ui.design.pressable
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import me.shirazu.mizar.kit.ConversationItem
+import me.shirazu.mizar.kit.WorkspaceGitFileDiff
 
 /**
  * One conversation: what was said, what is waiting for an answer, and the composer.
@@ -132,6 +141,8 @@ fun SessionScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val platformUriHandler = LocalUriHandler.current
+    val appPreferences = LocalAppPreferences.current
+    val keyboard = LocalSoftwareKeyboardController.current
     // The photo picker returns with no permission prompt; files go through the
     // document picker. Both stage into the app cache before the upload starts.
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -204,6 +215,70 @@ fun SessionScreen(
     }
     var now by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
 
+    // The dock state and its one-active reducer. Reading the delegated local below
+    // from callbacks always sees the remembered state object, never a stale copy.
+    var statusDock by remember { mutableStateOf(SessionStatusDockState()) }
+    val onStatusDockAction: (SessionStatusDockAction) -> Unit = { action ->
+        val wasGitExpanded = statusDock.expandedKind == SessionStatusCardKind.GIT
+        val next = SessionStatusDockReducer.reduce(statusDock, action)
+        statusDock = next
+        if (!wasGitExpanded && next.expandedKind == SessionStatusCardKind.GIT) {
+            model.loadWorkspaceGitDetail()
+        }
+    }
+
+    val hostToolsCurrent = state.hostTools.connected &&
+        state.hostTools.hostId == state.host?.hostId &&
+        state.hostTools.sessionId == state.selectedSessionId
+    val statusGoalPlan = state.hostTools.goalPlan?.takeIf { hostToolsCurrent }
+    val statusWorkspaceGit = state.hostTools.workspaceGit?.takeIf { hostToolsCurrent }
+    val remoteDelegations = remember(state.narrative) {
+        SubagentsProjection.collectRemoteDelegations(state.narrative)
+    }
+    val statusInteractions = SessionStatusInteractions(
+        approvals = state.pending?.approvals?.size ?: 0,
+        questions = state.pending?.questions?.size ?: 0,
+    )
+    val statusGitCard = WorkspaceGitCardState(
+        unlocked = state.gitDetailUnlocked,
+        detail = state.workspaceGitDetail,
+        loading = state.workspaceGitDetailLoading,
+        error = state.workspaceGitDetailError,
+        diff = state.workspaceGitDiff,
+        diffLoading = state.workspaceGitDiffLoading,
+        diffError = state.workspaceGitDiffError,
+    )
+
+    LaunchedEffect(state.selectedSessionId, state.provenance?.delegationId) {
+        onStatusDockAction(
+            SessionStatusDockAction.SessionChanged(
+                sessionId = state.selectedSessionId,
+                provenance = state.provenance,
+            ),
+        )
+    }
+    LaunchedEffect(composerFocused) {
+        if (composerFocused) onStatusDockAction(SessionStatusDockAction.KeyboardShown)
+    }
+    LaunchedEffect(state.selectedSessionId, subagents.map { it.sessionId }) {
+        if (subagents.isNotEmpty()) model.loadSubagentTitles()
+    }
+    LaunchedEffect(
+        state.filePreview.open,
+        state.filePreview.path,
+        state.filePreview.sessionId,
+        state.selectedSessionId,
+        state.gitDetailUnlocked,
+    ) {
+        val current = model.state.value.filePreview
+        if (current.open &&
+            current.sessionId == state.selectedSessionId &&
+            state.gitDetailUnlocked
+        ) {
+            model.loadWorkspaceGitDetail()
+        }
+    }
+
     BackHandler(enabled = !drawerOpen) { model.selectSession(null) }
 
     // The catalogs behind the model and permission sheets. Loaded here rather than
@@ -260,9 +335,13 @@ fun SessionScreen(
      * A scroll that ends at the end means follow; a scroll that ends anywhere else
      * means don't. Nothing else may touch it except the first load, which starts over.
      */
-    LaunchedEffect(list) {
+    LaunchedEffect(list, appPreferences.scrollDismissesKeyboard) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
-            if (scrolling) return@collect
+            if (scrolling) {
+                if (appPreferences.scrollDismissesKeyboard) keyboard?.hide()
+                onStatusDockAction(SessionStatusDockAction.ScrollingStarted)
+                return@collect
+            }
             following = !list.canScrollForward
             if (following) waitingNew = 0
         }
@@ -434,22 +513,8 @@ fun SessionScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (subagents.isNotEmpty()) {
-                            // The subagents have their own page on the right-hand plane,
-                            // beside the turns and the preview -- one row of three, the way
-                            // iOS and the wide layout both do it.
-                            GlassCircleLabel(size = 38.dp, onClick = {
-                                model.loadSubagentTitles()
-                                onOpenSide(me.shirazu.dshmizar.ui.shell.SidePage.SUBAGENTS)
-                            }) {
-                                Icon(
-                                    Icons.Default.Person,
-                                    contentDescription = stringResource(R.string.subagents),
-                                    modifier = Modifier.size(19.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
+                        // Subagents now live in the top status surface's SUBAGENTS card;
+                        // the legacy SidePage.SUBAGENTS entry stays only for compatibility.
                         // The running turn's process is the answer to "what is it doing?";
                         // on a relay socket it is not requested (iOS gates it the same way,
                         // on a paid account or the LAN).
@@ -635,7 +700,8 @@ fun SessionScreen(
                         }
                     },
                     onDictationEnd = { model.endComposerDictation() },
-                    dictationSupported = Build.VERSION.SDK_INT >= 31,
+                    dictationSupported = Build.VERSION.SDK_INT >= 31 &&
+                        appPreferences.holdToDictateEnabled,
                     // Compacting is a session command, not a paid feature; a running
                     // turn is the only thing that makes it meaningless.
                     onCompactContext = { model.compactSession() },
@@ -666,57 +732,108 @@ fun SessionScreen(
     ) { padding ->
         val hasNarrative = me.shirazu.dshmizar.domain.NarrativeMapping
             .hasDisplayableNarrative(state.narrative)
-        Box(modifier = Modifier.padding(padding).alpha(if (positioned) 1f else 0f)) {
-            when {
-                state.loadingConversation && state.conversation.isEmpty() && !hasNarrative ->
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        Column(modifier = Modifier.padding(padding).alpha(if (positioned) 1f else 0f)) {
+            state.delegationNotice?.let { notice ->
+                DelegationNoticeBanner(
+                    text = notice,
+                    onDismiss = model::dismissDelegationNotice,
+                )
+            }
+            SessionStatusSurface(
+                dock = statusDock,
+                onDockAction = onStatusDockAction,
+                interactions = statusInteractions,
+                goalPlan = statusGoalPlan,
+                workspaceGit = statusWorkspaceGit,
+                gitCard = statusGitCard,
+                localSubagents = subagents,
+                remoteDelegations = remoteDelegations,
+                subagentTitles = state.titles + state.subagentTitles,
+                backgroundTasks = state.backgroundTasks,
+                provenance = state.provenance,
+                onLoadGitDiff = { path -> model.loadWorkspaceGitDiff(path) },
+                onRefreshGit = { model.loadWorkspaceGitDetail(force = true) },
+                onUpgradeGit = { model.openAccountScreen() },
+                onOpenDelegation = { endpoint -> model.openDelegation(endpoint) },
+                onReturnFromDelegation = { model.returnFromDelegation(state.provenance) },
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(
+                        if (statusDock.isActive) {
+                            Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.any {
+                                                it.pressed && !it.previousPressed
+                                            }
+                                        ) {
+                                            onStatusDockAction(
+                                                SessionStatusDockAction.DismissOutside,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                when {
+                    state.loadingConversation && state.conversation.isEmpty() && !hasNarrative ->
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 
-                state.conversation.isEmpty() && state.conversationError != null && !hasNarrative ->
-                    EmptyMessage(stringResource(R.string.conversation_failed), state.conversationError)
+                    state.conversation.isEmpty() && state.conversationError != null && !hasNarrative ->
+                        EmptyMessage(stringResource(R.string.conversation_failed), state.conversationError)
 
-                state.conversation.isEmpty() && !hasNarrative ->
-                    EmptyMessage(stringResource(R.string.nothing_yet), stringResource(R.string.nothing_yet_body))
+                    state.conversation.isEmpty() && !hasNarrative ->
+                        EmptyMessage(stringResource(R.string.nothing_yet), stringResource(R.string.nothing_yet_body))
 
-                else -> PullToRefreshBox(
-                    isRefreshing = state.refreshing,
-                    onRefresh = { model.refreshConversation() },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    CompositionLocalProvider(
-                        LocalUriHandler provides localFileUriHandler,
-                        LocalLocalFileLinksEnabled provides state.advancedFeaturesUnlocked,
+                    else -> PullToRefreshBox(
+                        isRefreshing = state.refreshing,
+                        onRefresh = { model.refreshConversation() },
+                        modifier = Modifier.fillMaxSize(),
                     ) {
-                        ProvideConversationImages(
-                            presenter = conversationImages,
-                            sessionId = state.selectedSessionId,
+                        CompositionLocalProvider(
+                            LocalUriHandler provides localFileUriHandler,
+                            LocalLocalFileLinksEnabled provides state.advancedFeaturesUnlocked,
                         ) {
-                            ConversationList(
-                                state = state,
-                                listState = list,
-                                now = now,
-                                onLoadOlder = { scope.launch { model.loadOlder() } },
-                                onCopy = onCopy,
-                                onEditPrompt = { prompt ->
-                                    // Rewriting history is not part of this action. The
-                                    // prompt goes back into the selected session's draft,
-                                    // where the operator can revise it before sending.
-                                    model.replaceComposerDraft(prompt)
-                                    scope.launch { snackbar.showSnackbar(draftMessage) }
-                                },
-                                onRetry = { model.sendPrompt(it) },
-                                highlightTurn = highlightTurn,
-                                canLoadDetail = state.advancedFeaturesUnlocked,
-                                onLoadDetail = { model.loadTurnDetail(it) },
-                                canPreviewFiles = state.advancedFeaturesUnlocked,
-                                liveTurn = liveTurn,
-                                onForkTurn = { atSeq -> model.forkSession(atSeq) },
-                                onOpenFile = { path, name ->
-                                    model.openFilePreview(path, name)
-                                },
-                                narrative = state.narrative,
-                                provenance = state.provenance,
-                                notices = state.notices,
-                            )
+                            ProvideConversationImages(
+                                presenter = conversationImages,
+                                sessionId = state.selectedSessionId,
+                            ) {
+                                ConversationList(
+                                    state = state,
+                                    listState = list,
+                                    now = now,
+                                    onLoadOlder = { scope.launch { model.loadOlder() } },
+                                    onCopy = onCopy,
+                                    onEditPrompt = { prompt ->
+                                        // Rewriting history is not part of this action. The
+                                        // prompt goes back into the selected session's draft,
+                                        // where the operator can revise it before sending.
+                                        model.replaceComposerDraft(prompt)
+                                        scope.launch { snackbar.showSnackbar(draftMessage) }
+                                    },
+                                    onRetry = { model.sendPrompt(it) },
+                                    highlightTurn = highlightTurn,
+                                    canLoadDetail = state.advancedFeaturesUnlocked,
+                                    onLoadDetail = { model.loadTurnDetail(it) },
+                                    canPreviewFiles = state.advancedFeaturesUnlocked,
+                                    liveTurn = liveTurn,
+                                    onForkTurn = { atSeq -> model.forkSession(atSeq) },
+                                    onOpenFile = { path, name ->
+                                        model.openFilePreview(path, name)
+                                    },
+                                    narrative = state.narrative,
+                                    provenance = state.provenance,
+                                    notices = state.notices,
+                                )
+                            }
                         }
                     }
                 }
@@ -735,6 +852,28 @@ fun SessionScreen(
     }
 
     val preview = state.filePreview
+    val workspaceRoot = remember(
+        state.selectedSessionId,
+        state.sessions,
+        state.welcome?.home,
+    ) {
+        state.sessions.firstOrNull { it.sessionId == state.selectedSessionId }
+            ?.cwd?.trim()?.takeIf { it.isNotEmpty() }
+            ?: state.welcome?.home?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    val previewGitPath = remember(
+        preview.path,
+        state.workspaceGitDetail,
+        state.gitDetailUnlocked,
+        workspaceRoot,
+    ) {
+        SessionAttachmentPreview.previewDiffPath(
+            previewPath = preview.path,
+            detail = state.workspaceGitDetail,
+            unlocked = state.gitDetailUnlocked,
+            workspaceRoot = workspaceRoot,
+        )
+    }
     if (preview.open && preview.sessionId == state.selectedSessionId) {
         FilePreviewSheet(
             preview = preview,
@@ -747,8 +886,83 @@ fun SessionScreen(
                 }
             },
             onLoadPdfPage = model::loadPdfPage,
+            canOpenDiff = previewGitPath != null,
+            onOpenDiff = { previewGitPath?.let(model::openPreviewDiff) },
+            codeWrap = appPreferences.wrapCodeBlocks,
+            onCodeWrapChange = { model.setWrapCodeBlocks(it) },
+            onRetryPdfPage = model::retryPdfPage,
         )
     }
+    if (state.previewDiffOpen) {
+        val diffPath = state.workspaceGitDiffPath ?: preview.path
+        val shownDiff = state.workspaceGitDiff?.takeIf {
+            it.path == diffPath || it.path.isEmpty()
+        }
+        PreviewDiffDialog(
+            path = diffPath,
+            diff = shownDiff,
+            loading = state.workspaceGitDiffLoading,
+            error = state.workspaceGitDiffError,
+            onRetry = model::retryWorkspaceGitDiff,
+            onDismiss = model::closePreviewDiff,
+        )
+    }
+    }
+}
+
+@Composable
+private fun DelegationNoticeBanner(text: String, onDismiss: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
+            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onDismiss) {
+            Text(stringResource(R.string.dismiss))
+        }
+    }
+}
+
+@Composable
+private fun PreviewDiffDialog(
+    path: String,
+    diff: WorkspaceGitFileDiff?,
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 24.dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+        ) {
+            UnifiedDiffViewer(
+                path = path,
+                diff = diff,
+                loading = loading,
+                error = error,
+                onRefresh = onRetry,
+                onBack = onDismiss,
+                maxHeight = 560.dp,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+        }
     }
 }
 

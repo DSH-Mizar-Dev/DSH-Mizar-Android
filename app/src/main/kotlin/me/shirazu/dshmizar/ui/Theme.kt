@@ -14,7 +14,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import me.shirazu.dshmizar.domain.AccentTint
+import me.shirazu.dshmizar.domain.AppPreferences
+import me.shirazu.dshmizar.domain.accentPalette
 import me.shirazu.dshmizar.ui.design.Corner
 
 /**
@@ -119,23 +123,70 @@ private val SelectionDark = TextSelectionColors(
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 
 /**
+ * The typed preferences snapshot for screens below the root. Defaults preserve the
+ * original look and behaviour, so previews and compose tests need no wiring.
+ */
+val LocalAppPreferences = staticCompositionLocalOf { AppPreferences() }
+
+/**
  * The theme.
  *
  * Material 3 with neutral surfaces and one accent, and **no dynamic colour**: the panel
  * is a tool an operator reads under pressure, and a palette that changes with the
  * wallpaper changes what "amber means waiting for you" looks like.
+ *
+ * [accentTint] lets the operator pick one of the app's own accents; the default keeps
+ * the console's signal cyan palette unchanged.
  */
 @Composable
-fun MizarTheme(mode: ThemeMode = ThemeMode.SYSTEM, content: @Composable () -> Unit) {
+fun MizarTheme(
+    mode: ThemeMode = ThemeMode.SYSTEM,
+    accentTint: AccentTint = AccentTint.DEFAULT,
+    content: @Composable () -> Unit,
+) {
     val dark = when (mode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
     val reduceMotion = rememberReduceMotion()
-    MaterialTheme(colorScheme = if (dark) Dark else Light, shapes = MizarShapes) {
+    val palette = remember(accentTint, dark) { accentPalette(accentTint, dark) }
+    val colorScheme = remember(accentTint, dark, palette) {
+        val base = if (dark) Dark else Light
+        if (accentTint == AccentTint.DEFAULT) {
+            base
+        } else {
+            val accent = Color(palette.accentArgb.toInt())
+            val onAccent = Color(palette.onAccentArgb.toInt())
+            val container = Color(palette.containerArgb.toInt())
+            val onContainer = Color(palette.onContainerArgb.toInt())
+            base.copy(
+                primary = accent,
+                onPrimary = onAccent,
+                primaryContainer = container,
+                onPrimaryContainer = onContainer,
+                inversePrimary = Color(palette.inverseArgb.toInt()),
+                surfaceTint = accent,
+                secondary = accent,
+                onSecondary = onAccent,
+                secondaryContainer = container,
+                onSecondaryContainer = onContainer,
+            )
+        }
+    }
+    val selection = remember(accentTint, dark, palette) {
+        if (accentTint == AccentTint.DEFAULT) {
+            if (dark) SelectionDark else SelectionLight
+        } else {
+            TextSelectionColors(
+                handleColor = Color(palette.accentArgb.toInt()),
+                backgroundColor = Color(palette.containerArgb.toInt()),
+            )
+        }
+    }
+    MaterialTheme(colorScheme = colorScheme, shapes = MizarShapes) {
         CompositionLocalProvider(
-            LocalTextSelectionColors provides if (dark) SelectionDark else SelectionLight,
+            LocalTextSelectionColors provides selection,
             LocalMizarDark provides dark,
             me.shirazu.dshmizar.ui.design.LocalReduceMotion provides reduceMotion,
             content = content,

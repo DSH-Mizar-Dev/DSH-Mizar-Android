@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +45,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.ui.design.mizarPerform
 import me.shirazu.dshmizar.R
@@ -57,7 +60,10 @@ import me.shirazu.dshmizar.domain.LiveTurnView
 import me.shirazu.dshmizar.domain.NarrativeMapping
 import me.shirazu.dshmizar.domain.NarrativeOrphans
 import me.shirazu.dshmizar.domain.NarrativeTurnPlan
+import me.shirazu.dshmizar.domain.ReadingScale
+import me.shirazu.dshmizar.domain.scaledFontScale
 import me.shirazu.dshmizar.ui.Format
+import me.shirazu.dshmizar.ui.LocalAppPreferences
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.Corner
 import me.shirazu.dshmizar.ui.design.LocalReduceMotion
@@ -111,6 +117,8 @@ internal fun ConversationList(
     provenance: DelegationProvenance? = null,
     /** Folded compaction / model / effort notice separators for the open session. */
     notices: List<ConversationNoticeLine> = emptyList(),
+    /** Seeds process drawers; null follows `expandThinkingByDefault` in preferences. */
+    initialExpanded: Boolean? = null,
 ) {
     // What the host says about the session, and how fresh the newest record is: the
     // pair decides whether a copy of a turn can still be "in flight". A stale copy is
@@ -149,8 +157,14 @@ internal fun ConversationList(
     // A session with narrative rows draws the narrative path instead: the old
     // state-channel stream is suppressed there so the same process is never shown
     // twice. A host without narrative keeps the stream exactly as before.
+    val appPreferences = LocalAppPreferences.current
+    val typewriterStreaming = appPreferences.typewriterStreaming
+    val expandThinking = initialExpanded ?: appPreferences.expandThinkingByDefault
     val narrativeActive = NarrativeMapping.hasDisplayableNarrative(narrative)
-    val live = liveTurn.takeIf { !narrativeActive }
+    // With streaming presentation off the legacy live view draws each body whole at
+    // once; the narrative path already shows complete deltas without a reveal timer.
+    val liveSource = if (typewriterStreaming) liveTurn else liveTurn?.copy(typing = false)
+    val live = liveSource.takeIf { !narrativeActive }
     val liveConsumed = live != null && state.turns.indices.any { index ->
         liveApplies(state.turns[index], live, isLast = index == state.turns.lastIndex)
     }
@@ -179,6 +193,18 @@ internal fun ConversationList(
             state.hostTools.sessionId == state.selectedSessionId
     }
 
+    val density = LocalDensity.current
+    val readingDensity = remember(density, appPreferences.readingScale) {
+        if (appPreferences.readingScale == ReadingScale.STANDARD) {
+            density
+        } else {
+            Density(
+                density = density.density,
+                fontScale = appPreferences.readingScale.scaledFontScale(density.fontScale),
+            )
+        }
+    }
+    CompositionLocalProvider(LocalDensity provides readingDensity) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -211,6 +237,7 @@ internal fun ConversationList(
                     now = now,
                     offline = state.reconnecting,
                     onCopy = onCopy,
+                    initialExpanded = expandThinking,
                 )
             }
         }
@@ -238,7 +265,7 @@ internal fun ConversationList(
                     onEditPrompt = onEditPrompt,
                     onRetry = onRetry,
                     highlighted = index == highlightTurn,
-                    typing = !narrativeActive && turn.id == typingTurnId,
+                    typing = typewriterStreaming && !narrativeActive && turn.id == typingTurnId,
                     waiting = index == state.turns.lastIndex &&
                         (turn.isRunning || turn.isPending) &&
                         (sessionRunning || recent),
@@ -259,6 +286,7 @@ internal fun ConversationList(
                     claimsUnanchoredTail = index == state.turns.lastIndex,
                     notices = noticePlacement.byTurn[turn.id].orEmpty(),
                     narrativeOffline = state.reconnecting,
+                    initialExpanded = expandThinking,
                 )
             }
         }
@@ -274,6 +302,7 @@ internal fun ConversationList(
                     now = now,
                     offline = state.reconnecting,
                     onCopy = onCopy,
+                    initialExpanded = expandThinking,
                 )
             }
         }
@@ -294,6 +323,7 @@ internal fun ConversationList(
 
         // The very end of the page, where the scroll anchors.
         item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
+    }
     }
 }
 
@@ -358,6 +388,7 @@ private fun TurnSection(
     claimsUnanchoredTail: Boolean = false,
     notices: List<ConversationNoticeLine> = emptyList(),
     narrativeOffline: Boolean = false,
+    initialExpanded: Boolean = false,
 ) {
     // The glow the turn index leaves behind: a wash that fades on its own, because the
     // point is to find the turn once, not to mark it. It comes up on the smooth spring
@@ -427,6 +458,7 @@ private fun TurnSection(
                         now = now,
                         offline = narrativeOffline,
                         onCopy = onCopy,
+                        initialExpanded = initialExpanded,
                     )
                 }
             }

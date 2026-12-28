@@ -29,6 +29,9 @@ enum class ReadingScale(val storageValue: String, val scaleFactor: Float) {
     }
 }
 
+/** The system font scale multiplied by this reading preference. */
+fun ReadingScale.scaledFontScale(baseFontScale: Float): Float = baseFontScale * scaleFactor
+
 /**
  * Which accent tint the app uses.
  *
@@ -55,6 +58,76 @@ enum class AccentTint(
             return entries.firstOrNull { it.storageValue == value } ?: DEFAULT
         }
     }
+}
+
+/**
+ * The resolved ARGB roles for one accent tint in one appearance.
+ *
+ * Kept as plain longs so the theme mapping can be pinned by a JVM test; the Compose
+ * layer converts them to `Color` and leaves the default palette byte-for-byte
+ * unchanged.
+ */
+data class AccentPalette(
+    val accentArgb: Long,
+    val onAccentArgb: Long,
+    val containerArgb: Long,
+    val onContainerArgb: Long,
+    val inverseArgb: Long,
+)
+
+/**
+ * Resolve [tint] for light or dark appearance.
+ *
+ * [AccentTint.DEFAULT] reproduces the console's existing signal cyan palette exactly,
+ * so existing snapshots do not move just because the preference now exists.
+ */
+fun accentPalette(tint: AccentTint, dark: Boolean): AccentPalette {
+    if (tint == AccentTint.DEFAULT) {
+        return if (dark) {
+            AccentPalette(
+                accentArgb = 0xFF57D7E3,
+                onAccentArgb = 0xFF062024,
+                containerArgb = 0xFF14343B,
+                onContainerArgb = 0xFFCDEFF4,
+                inverseArgb = 0xFF0E7C86,
+            )
+        } else {
+            AccentPalette(
+                accentArgb = 0xFF0E7C86,
+                onAccentArgb = 0xFFFFFFFF,
+                containerArgb = 0xFFD7EEF1,
+                onContainerArgb = 0xFF062024,
+                inverseArgb = 0xFF57D7E3,
+            )
+        }
+    }
+    val accent = if (dark) tint.darkArgb else tint.lightArgb
+    val surface = if (dark) 0xFF101623 else 0xFFFFFFFF
+    val onAccent = if (dark) 0xFF062024 else 0xFFFFFFFF
+    val container = blendArgb(surface, accent, if (dark) 0.22f else 0.14f)
+    val onContainer = if (dark) {
+        blendArgb(accent, 0xFFFFFFFF, 0.65f)
+    } else {
+        blendArgb(accent, 0xFF000000, 0.45f)
+    }
+    return AccentPalette(
+        accentArgb = accent,
+        onAccentArgb = onAccent,
+        containerArgb = container,
+        onContainerArgb = onContainer,
+        inverseArgb = if (dark) tint.lightArgb else tint.darkArgb,
+    )
+}
+
+private fun blendArgb(from: Long, to: Long, fraction: Float): Long {
+    val f = fraction.coerceIn(0f, 1f)
+    fun channel(shift: Int): Long {
+        val a = (from shr shift) and 0xFF
+        val b = (to shr shift) and 0xFF
+        val value = a + (b - a) * f
+        return value.toLong().coerceIn(0L, 255L) shl shift
+    }
+    return (0xFFL shl 24) or channel(16) or channel(8) or channel(0)
 }
 
 /**

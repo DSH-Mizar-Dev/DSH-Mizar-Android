@@ -497,6 +497,7 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
     // is consumed here, so the window is opened by the sidebar that owns it rather
     // than by the banner that asked.
     val requestedTopic by model.settingsTopic.collectAsState()
+    val appPreferences by model.appPreferences.collectAsState()
     var initialTopic by remember { mutableStateOf<SettingsTopic?>(null) }
     LaunchedEffect(requestedTopic) {
         val topic = requestedTopic ?: return@LaunchedEffect
@@ -683,6 +684,23 @@ private fun ConnectionFooter(model: AppViewModel, state: UiState) {
             onVerifyServer = { model.verifyAndApplyServer(it) },
             onServerDraftChanged = { model.serverDraftChanged(it) },
             initialTopic = initialTopic,
+            appPreferences = appPreferences,
+            onReadingScale = { model.setReadingScale(it) },
+            onWrapCodeBlocks = { model.setWrapCodeBlocks(it) },
+            onTypewriterStreaming = { model.setTypewriterStreaming(it) },
+            onExpandThinkingByDefault = { model.setExpandThinkingByDefault(it) },
+            onAccentTint = { model.setAccentTint(it) },
+            onHoldToDictateEnabled = { model.setHoldToDictateEnabled(it) },
+            onDictationAutoSend = { model.setDictationAutoSend(it) },
+            onScrollDismissesKeyboard = { model.setScrollDismissesKeyboard(it) },
+            onAutoFocusComposerOnOpen = { model.setAutoFocusComposerOnOpen(it) },
+            onSwipeToOpenDrawers = { model.setSwipeToOpenDrawers(it) },
+            onEngineNotificationsEnabled = { engine, enabled ->
+                model.setEngineNotificationsEnabled(engine, enabled)
+            },
+            onNotificationFilterMode = { mode -> model.setNotificationFilterMode(mode) },
+            onAddMutedKeyword = { keyword -> model.addMutedKeyword(keyword) },
+            onRemoveMutedKeyword = { keyword -> model.removeMutedKeyword(keyword) },
         )
     }
     if (showingLocalModels) {
