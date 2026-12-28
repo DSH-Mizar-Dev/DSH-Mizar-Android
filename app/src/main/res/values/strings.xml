@@ -548,4 +548,9 @@
     <string name="account_error_password">Passwords are 8-128 characters.</string>
     <string name="account_error_generic">Something went wrong. Try again.</string>
     <string name="account_error_no_browser">No browser is available to finish GitHub sign-in.</string>
+    <!-- Six-engine agent picker additions (the earlier picker strings live in strings_shell.xml). -->
+    <string name="shell_agent_online">Online</string>
+    <string name="shell_agent_detail_opencode">OpenCode sessions on this computer</string>
+    <string name="shell_agent_detail_grok">Grok Build conversations on this computer</string>
+    <string name="shell_agent_detail_antigravity">Antigravity CLI conversations on this computer</string>
 </resources>

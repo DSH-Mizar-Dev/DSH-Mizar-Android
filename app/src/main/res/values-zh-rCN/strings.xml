@@ -534,5 +534,9 @@
     <string name="account_error_password">密码长度为 8-128 个字符。</string>
     <string name="account_error_generic">出了点问题，请重试。</string>
     <string name="account_error_no_browser">没有可用的浏览器，无法完成 GitHub 登录。</string>
+    <!-- 六引擎 Agent 选择器新增文案（早先的选择器文案在 strings_shell.xml）。 -->
+    <string name="shell_agent_online">在线</string>
+    <string name="shell_agent_detail_opencode">这台电脑上的 OpenCode 会话</string>
+    <string name="shell_agent_detail_grok">这台电脑上的 Grok Build 会话</string>
+    <string name="shell_agent_detail_antigravity">这台电脑上的 Antigravity CLI 会话</string>
 </resources>
-

@@ -1,5 +1,6 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.mizar.kit.HostEngine
 import me.shirazu.mizar.kit.SessionRow
 import me.shirazu.mizar.kit.WorkspaceGroup
 import me.shirazu.mizar.kit.WorkspaceRow
@@ -7,22 +8,23 @@ import me.shirazu.mizar.kit.WorkspaceRow
 /**
  * Which agent on the computer this phone is talking to.
  *
- * A desktop fronts DSH, Claude Code and Codex at the same time and the three share
- * nothing -- not sessions, not working directories, not tool surfaces -- so "this
- * computer's list" is really "this agent on this computer". The choice travels in
- * the connection: the host scopes `session.list`, `workspace.list`, the state
- * channel and every event to one engine, and `hello.engine` (already scoped) or
- * `host.info.engine` says which one arrived. `host.info.engines` says what the
- * computer could serve, and is deliberately *not* narrowed by the scope: it is
- * what a picker has to draw.
+ * A desktop fronts DSH, Claude Code, Codex, OpenCode, Grok and Antigravity CLI at
+ * the same time and they share nothing -- not sessions, not working directories,
+ * not tool surfaces -- so "this computer's list" is really "this agent on this
+ * computer". The choice travels in the connection: the host scopes `session.list`,
+ * `workspace.list`, the state channel and every event to one engine, and
+ * `hello.engine` (already scoped) or `host.info.engine` says which one arrived.
+ * `host.info.engines` says what the computer could serve, and is deliberately
+ * *not* narrowed by the scope: it is what a picker has to draw.
  *
  * This is the Android counterpart of iOS `App/AgentEngine.swift` and
  * `MizarKit/WorkspaceCatalog.swift`'s `scoped` rule. It is pure Kotlin -- the wire
- * enums, the five destinations, and the filter -- so the picker's behaviour has a
+ * enums, the eight destinations, and the filter -- so the picker's behaviour has a
  * test rather than a screenshot.
  *
- * The host's wire vocabulary (`agi-protocol`): engine ids `dsh`, `claude`, `codex`;
- * `host.info.engines` rows are `{ id, label, connected, detail }`.
+ * The host's wire vocabulary (`agi-protocol`): engine ids `dsh`, `claude`, `codex`,
+ * `opencode`, `grok`, `antigravity`; `host.info.engines` rows are
+ * `{ id, label, connected, detail }`.
  */
 
 /** The agents a computer can serve. */
@@ -34,26 +36,45 @@ enum class AgentEngine(
      * DSH in every language.
      */
     val productName: String,
+    /** The shorter name a capsule or workspace heading uses. */
+    val shortTitle: String,
 ) {
-    DSH("dsh", "DSH"),
-    CLAUDE("claude", "Claude Code"),
-    CODEX("codex", "Codex"),
+    DSH("dsh", "DSH", "DSH"),
+    CLAUDE("claude", "Claude Code", "Claude"),
+    CODEX("codex", "Codex", "Codex"),
+    OPENCODE("opencode", "OpenCode", "OpenCode"),
+    GROK("grok", "Grok", "Grok"),
+    ANTIGRAVITY("antigravity", "Antigravity CLI", "AGY CLI"),
     ;
 
     /** The prefix a session id carries on a host that fronts several agents. */
     val sessionPrefix: String get() = "$wireName:"
+
+    /**
+     * Whether the phone draws two destinations for this engine.
+     *
+     * Claude Code and Codex each write GUI transcripts and CLI conversations, so
+     * the picker offers both and the list filters on `SessionRow.source`. DSH,
+     * OpenCode, Grok and Antigravity have one surface; their target carries no
+     * surface at all, and the selection must not invent one.
+     */
+    val hasSurfaces: Boolean
+        get() = when (this) {
+            CLAUDE, CODEX -> true
+            DSH, OPENCODE, GROK, ANTIGRAVITY -> false
+        }
 
     companion object {
         /**
          * The closed list of wire names.
          *
          * Reading any leading token as an agent would turn a session called
-         * `build:steps` into a fourth agent and hide it from every list, so the
-         * prefix is only an agent when it is one of these three.
+         * `build:steps` into a seventh agent and hide it from every list, so the
+         * prefix is only an agent when it is one of these six.
          */
         val knownWireNames: Set<String> = entries.mapTo(LinkedHashSet()) { it.wireName }
 
-        /** The engine a wire name means, or `null` when it is not one of the three. */
+        /** The engine a wire name means, or `null` when it is not one of the six. */
         fun fromWire(wire: String?): AgentEngine? {
             val name = wire?.trim().orEmpty()
             if (name.isEmpty()) return null
@@ -81,14 +102,33 @@ enum class AgentSurface(val wireName: String) {
  *
  * The host scopes connections by engine, but a GUI transcript and a CLI
  * conversation are different things to open even when the same binary wrote both,
- * so the picker presents five destinations. DSH has no surface split.
+ * so the picker presents eight destinations. DSH, OpenCode, Grok and Antigravity
+ * have no surface split.
  */
 data class AgentTarget(
     val engine: AgentEngine,
     val surface: AgentSurface? = null,
 ) {
-    /** Stable id: `dsh`, `claude-gui`, `codex-cli`. */
+    /** Stable id: `dsh`, `claude-gui`, `codex-cli`, `opencode`, `grok`, `antigravity`. */
     val id: String = surface?.let { "${engine.wireName}-${it.wireName}" } ?: engine.wireName
+
+    /** The name a picker row draws. */
+    val title: String = when (engine) {
+        AgentEngine.DSH -> "DSH"
+        AgentEngine.CLAUDE -> when (surface) {
+            AgentSurface.GUI -> "CC GUI"
+            AgentSurface.CLI -> "CC CLI"
+            null -> "Claude Code"
+        }
+        AgentEngine.CODEX -> when (surface) {
+            AgentSurface.GUI -> "Codex GUI"
+            AgentSurface.CLI -> "Codex CLI"
+            null -> "Codex"
+        }
+        AgentEngine.OPENCODE -> "OpenCode"
+        AgentEngine.GROK -> "Grok"
+        AgentEngine.ANTIGRAVITY -> "Antigravity CLI"
+    }
 
     /** The short name a capsule can use. */
     val shortTitle: String = when (engine) {
@@ -103,19 +143,25 @@ data class AgentTarget(
             AgentSurface.CLI -> "Codex CLI"
             null -> "Codex"
         }
+        AgentEngine.OPENCODE -> "OpenCode"
+        AgentEngine.GROK -> "Grok"
+        AgentEngine.ANTIGRAVITY -> "AGY CLI"
     }
 
-    /** GUI/CLI split targets are still experimental. */
+    /** Everything except DSH is still experimental. */
     val isExperimental: Boolean = engine != AgentEngine.DSH
 
     companion object {
-        /** The five destinations, always in the same order. */
+        /** The eight destinations, always in the same order. */
         val all: List<AgentTarget> = listOf(
             AgentTarget(AgentEngine.DSH),
             AgentTarget(AgentEngine.CLAUDE, AgentSurface.GUI),
             AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI),
             AgentTarget(AgentEngine.CODEX, AgentSurface.GUI),
             AgentTarget(AgentEngine.CODEX, AgentSurface.CLI),
+            AgentTarget(AgentEngine.OPENCODE),
+            AgentTarget(AgentEngine.GROK),
+            AgentTarget(AgentEngine.ANTIGRAVITY),
         )
 
         /**
@@ -123,15 +169,13 @@ data class AgentTarget(
          *
          * `null` engine is "no scope at all", which every connection did before the
          * choice existed; the picker has to draw something, and DSH is what those
-         * connections were.
+         * connections were. Only engines with a surface split take one: a new
+         * engine never gets a GUI/CLI surface invented for it.
          */
         fun forConnection(engine: AgentEngine?, surface: AgentSurface? = null): AgentTarget {
             val chosen = engine ?: AgentEngine.DSH
-            return if (chosen == AgentEngine.DSH) {
-                AgentTarget(chosen)
-            } else {
-                AgentTarget(chosen, surface ?: AgentSurface.CLI)
-            }
+            if (!chosen.hasSurfaces) return AgentTarget(chosen)
+            return AgentTarget(chosen, surface ?: AgentSurface.CLI)
         }
     }
 }
@@ -221,6 +265,28 @@ data class AgentCatalog(
                 AgentTarget.forConnection(AgentEngine.fromWire(wire), AgentSurface.fromWire(surfaceWire))
             },
         )
+
+        /**
+         * Parse `host.info.engines` rows, quietly dropping ids this build does not
+         * know. An unknown engine must never make the picker fail or invent a row.
+         */
+        fun parseHostEngines(engines: List<HostEngine>): List<HostAgent> =
+            engines.mapNotNull { engine ->
+                val parsed = AgentEngine.fromWire(engine.id) ?: return@mapNotNull null
+                HostAgent(
+                    engine = parsed,
+                    label = engine.label.ifEmpty { null },
+                    connected = engine.connected,
+                    detail = engine.detail,
+                )
+            }
+
+        /** [from] over the raw `host.info.engines` rows, unknown ids ignored. */
+        fun fromHostEngines(
+            engines: List<HostEngine>,
+            engineWire: String?,
+            surfaceWire: String? = null,
+        ): AgentCatalog = from(parseHostEngines(engines), engineWire, surfaceWire)
     }
 }
 

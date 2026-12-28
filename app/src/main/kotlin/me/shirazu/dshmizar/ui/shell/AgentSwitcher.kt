@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -25,6 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,16 +50,21 @@ import me.shirazu.dshmizar.ui.design.shapedClickable
 /**
  * The agent capsule and the window behind it.
  *
- * Ported from iOS `Views/AgentSwitcher.swift`. A desktop fronts DSH, Claude Code
- * and Codex at once, and one connection is always exactly one of the five
- * destinations -- there is no mixed list, because the three share no sessions and a
- * prompt sent to the wrong agent is the failure this exists to prevent.
+ * Ported from iOS `Views/AgentSwitcher.swift`. A desktop fronts DSH, Claude Code,
+ * Codex, OpenCode, Grok and Antigravity CLI at once, and one connection is always
+ * exactly one of the eight destinations -- there is no mixed list, because they
+ * share no sessions and a prompt sent to the wrong agent is the failure this exists
+ * to prevent.
  *
  * Stateless, both of them: the capsule renders nothing when the host serves one
- * agent (nothing to switch), and the window lists what [AgentCatalog] says the
- * computer hosts. The Lead mounts the capsule over the session list and the window
- * in an `AnchoredPopover`, and passes `AppViewModel`-backed values.
+ * agent (nothing to switch), and the window lists every destination [AgentCatalog]
+ * says the computer hosts, in the fixed order. The Lead mounts the capsule over the
+ * session list and the window in an `AnchoredPopover`, and passes
+ * `AppViewModel`-backed values.
  */
+
+/** The picker's scrollable cap, so eight rows never grow past a comfortable window. */
+private val SwitcherMaxHeight = 340.dp
 
 /**
  * The pill that names the agent this connection is on.
@@ -70,6 +81,10 @@ fun AgentCapsule(
 ) {
     if (!catalog.showsPicker) return
     val current = catalog.currentTarget
+    val online = catalog.isAvailable(current)
+    val stateText = stringResource(
+        if (online) R.string.shell_agent_online else R.string.shell_agent_offline,
+    )
     Row(
         modifier = modifier
             .height(32.dp)
@@ -77,19 +92,12 @@ fun AgentCapsule(
             .border(Glass.Hairline, MaterialTheme.colorScheme.outlineVariant, Corner.lg)
             .pressable()
             .shapedClickable(Corner.lg, onClick = onClick)
+            .semantics { stateDescription = stateText }
             .padding(horizontal = 11.dp)
             .testTag("agent.capsule"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(
-                    if (catalog.isAvailable(current)) MizarColors.Running
-                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                ),
-        )
+        AgentMark(engine = current.engine, size = 14.dp)
         Spacer(Modifier.width(6.dp))
         Text(
             text = capsuleLabel(current),
@@ -97,9 +105,19 @@ fun AgentCapsule(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // The capsule is often given the list's full width; the chevron belongs at
-        // the far end of it, not a breath after the label.
+        // The capsule is often given the list's full width; the status and the
+        // chevron belong at the far end of it, not a breath after the label.
         Spacer(Modifier.weight(1f))
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(
+                    if (online) MizarColors.Running
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                ),
+        )
+        Spacer(Modifier.width(4.dp))
         Icon(
             Icons.Default.KeyboardArrowUp,
             contentDescription = null,
@@ -111,10 +129,12 @@ fun AgentCapsule(
 
 /**
  * The picker: one row per destination, the current one ticked, the ones this
- * computer cannot serve dimmed and refused.
+ * computer cannot serve marked offline with the host's reason.
  *
  * Mount inside an `AnchoredPopover` whose anchor is the capsule; the window is the
- * popover's own chrome, so this draws only the rows.
+ * popover's own chrome, so this draws only the rows. It still bounds and scrolls
+ * itself when placed in a shorter container, so all eight destinations stay
+ * reachable.
  */
 @Composable
 fun AgentSwitcher(
@@ -123,7 +143,12 @@ fun AgentSwitcher(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier.testTag("agent.switcher")) {
+    Column(
+        modifier = modifier
+            .testTag("agent.switcher")
+            .heightIn(max = SwitcherMaxHeight)
+            .verticalScroll(rememberScrollState()),
+    ) {
         Text(
             text = stringResource(R.string.shell_agent_which),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -151,35 +176,19 @@ private fun AgentRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(
-                if (option.available) {
-                    Modifier.clickable {
-                        // Put the window away first: the redial that follows takes
-                        // the list with it, and a window floating over a screen that
-                        // is already changing reads as a tap that did not land.
-                        onDismiss()
-                        onPick(target)
-                    }
-                } else {
-                    Modifier
-                },
-            )
+            .clickable(enabled = option.available) {
+                // Put the window away first: the redial that follows takes the list
+                // with it, and a window floating over a screen that is already
+                // changing reads as a tap that did not land.
+                onDismiss()
+                onPick(target)
+            }
+            .semantics { if (option.current) selected = true }
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .testTag("agent.switch.${target.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
-                .size(9.dp)
-                .clip(CircleShape)
-                .then(
-                    if (option.available) {
-                        Modifier.background(MizarColors.Running)
-                    } else {
-                        Modifier.border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                    },
-                ),
-        )
+        AgentMark(engine = target.engine, size = 20.dp)
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -191,19 +200,17 @@ private fun AgentRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (option.available) {
-                    agentDetail(target)
-                } else {
-                    stringResource(R.string.shell_agent_offline)
-                },
+                text = rowDetail(option),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        Spacer(Modifier.width(Space.xs))
+        AgentStatusBadge(available = option.available)
         if (option.current) {
-            Spacer(Modifier.width(Space.xs))
+            Spacer(Modifier.width(4.dp))
             Icon(
                 Icons.Default.Check,
                 contentDescription = null,
@@ -212,6 +219,27 @@ private fun AgentRow(
             )
         }
     }
+}
+
+/** The online/offline pill, at the same quiet scale as the experimental marker. */
+@Composable
+private fun AgentStatusBadge(available: Boolean) {
+    val running = MizarColors.Running
+    Text(
+        text = stringResource(
+            if (available) R.string.shell_agent_online else R.string.shell_agent_offline,
+        ),
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+        color = if (available) running else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .background(
+                if (available) running.copy(alpha = 0.12f)
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.10f),
+                CircleShape,
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    )
 }
 
 /** The capsule's label: the short name, with the experimental marker when it has one. */
@@ -227,10 +255,22 @@ private fun capsuleLabel(target: AgentTarget): String =
 @Composable
 private fun agentTitle(target: AgentTarget): String =
     if (target.isExperimental) {
-        "${target.shortTitle} ${stringResource(R.string.shell_agent_experimental)}"
+        "${target.title} ${stringResource(R.string.shell_agent_experimental)}"
     } else {
-        target.shortTitle
+        target.title
     }
+
+/**
+ * The line under the name: what the destination holds, or why the host says it is
+ * offline. A host that gives no reason still gets the target's own description,
+ * while the trailing badge says Offline.
+ */
+@Composable
+private fun rowDetail(option: AgentOption): String {
+    if (option.available) return agentDetail(option.target)
+    val reason = option.host?.detail?.trim().orEmpty()
+    return reason.ifEmpty { agentDetail(option.target) }
+}
 
 /**
  * One line about what the destination holds.
@@ -252,4 +292,7 @@ private fun agentDetail(target: AgentTarget): String = when (target.engine) {
         AgentSurface.CLI -> stringResource(R.string.shell_agent_detail_codex_cli)
         null -> stringResource(R.string.shell_agent_detail_codex)
     }
+    AgentEngine.OPENCODE -> stringResource(R.string.shell_agent_detail_opencode)
+    AgentEngine.GROK -> stringResource(R.string.shell_agent_detail_grok)
+    AgentEngine.ANTIGRAVITY -> stringResource(R.string.shell_agent_detail_antigravity)
 }
