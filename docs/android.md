@@ -6,7 +6,7 @@
 中继见 [DSH-Mizar-Relay 的 deployment.md](https://github.com/ShirazuNagisa/DSH-Mizar-Relay/blob/main/docs/deployment.md)。
 仓库里的 `plugin/` 只是旧 `dsh-mizar` 插件镜像，供本地开发宿主，不代表生产宿主。
 
-## 2026-12 追平 iOS 1.0.3 与当前桌面宿主（2026-12-28）
+## 2026-12 追平 iOS 1.0.3 与当前桌面宿主（2026-12-28/29）
 
 - **`narrative.v1`**：hello 声明 `stash.v1` / `narrative.v1` / `delegation.portal.v1` 并携带 `locale`；
   `NarrativeModels` / `NarrativeReducer` 移植 iOS 全量归约（段、分组、活动簇、thinking、委派血缘、
@@ -22,6 +22,8 @@
   `session.narrative`，`KernelProtocol` hello 对齐 capabilities/locale；本地 Agent 仍仅前台。
 - **会话文件与预览**：右栏「轮次/文件/信息」；`SessionFilesAggregator` 合并交付物、叙事 edit/write 文件
   （递归 group、`filePath`）与预览历史；`PreviewHistoryStore` 持久化每会话 50 条、只清足迹不删缓存；
+  `PreviewCacheStore`（`filesDir/preview-cache`，128 MiB LRU、按 host/session/path 隔离）保存预览字节，
+  断网/重启仍可打开已缓存历史；清文件缓存清预览缓存但保留发送媒体；
   预览源码/Markdown 代码块语法高亮（行号/换行）、完整 PDF 按页懒加载窗口（5 页窗口 + 预取）、
   顶栏 Diff 开关联动统一 Diff 阅读器；Session Info 增加主机/设备/委派来源/复制/缓存命中与 75%/90% 上下文警示。
 - **顶部状态面**：Interactions / Goal / Plan / Git（文件清单 + Unified Diff，付费/局域网/自建解锁，未解锁零请求）/
@@ -32,8 +34,11 @@
   空不发送，relay 已支持）。新设置页 Reading & Appearance / Composer & Input。
 - **发送媒体留存**：`SentMediaStore`（`filesDir/sent-media`，索引原子写 + LRU/lease）在宿主接受后归档发送附件；
   用户气泡清缓存/重启/离线后从本地恢复图片缩略图/全屏查看与文件打开；清文件缓存不删已发送媒体。
-- **测试（本机 macOS AVD 实测）**：JVM 593（mizarkit）+ 565（app）+ 23（localagent debug；release 同跑）；
-  androidTest **87 个用例**（API 36 与 API 35 各 87/87 通过，含 12 张视觉 golden，`settings.png` 已按新设置目录重录并审图）；
+- **收尾对位**：归档/离线只读会话底部提示并隐藏输入舱与写操作；模型目录失败错误态 + Retry；技能面板六引擎筛选与搜索叠加；
+  本地 Agent 连接传递 locale；停止键按 narrative legacy live 状态推导；Android 原生首次使用界面导览（两章步骤、
+  真实控件锚点高亮、持久化恢复/阻塞暂停/About 重看、Reduce Motion）。
+- **测试（本机 macOS AVD 实测）**：JVM 593（mizarkit）+ 609（app）+ 23（localagent debug；release 同跑）；
+  androidTest **105 个用例**（API 36 与 API 35 各 105/105 通过，含 **16 张视觉 golden** 并逐张审图）；
   localagent instrumentation **5 个用例** API 36 通过；`androidApiCheck` 与 16 KB 静态检查通过。
 
 ## 2026-11 追赶 iOS 的增量（0.11 线）
