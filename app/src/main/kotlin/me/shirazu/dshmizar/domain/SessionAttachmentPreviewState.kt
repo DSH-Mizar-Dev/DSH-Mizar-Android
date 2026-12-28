@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import me.shirazu.dshmizar.FilePreviewFailure
+import me.shirazu.dshmizar.FilePreviewKind
 import me.shirazu.dshmizar.FilePreviewUiState
 import me.shirazu.mizar.kit.ConversationTurn
 import me.shirazu.mizar.kit.DeliveredFile
@@ -69,12 +71,71 @@ internal object SessionAttachmentPreview {
     )
 
     /**
+     * The target key for one preview row, or `null` when the host/session scope is
+     * incomplete and the file cannot be cached safely.
+     */
+    fun previewTargetFor(hostId: String?, sessionId: String?, path: String): PreviewTarget? {
+        if (hostId.isNullOrEmpty() || sessionId.isNullOrEmpty() || path.isBlank()) return null
+        return PreviewTarget(
+            sessionId = sessionId,
+            hostId = hostId,
+            file = DeliveredFile(path = path),
+        )
+    }
+
+    /**
+     * The preview-history rows whose persistent bytes are on this phone.
+     *
+     * Scoped to the open session and computer before [isCached] is consulted, so a
+     * cache hit for the same path on another host or session can never light up
+     * this session's offline badge.
+     */
+    fun cachedPreviewCacheIds(
+        history: List<PreviewHistoryItem>,
+        sessionId: String?,
+        hostId: String?,
+        isCached: (PreviewTarget) -> Boolean,
+    ): Set<String> = scopedPreviewHistory(history, sessionId, hostId)
+        .map { item -> item.target }
+        .filter(isCached)
+        .map { target -> target.id }
+        .toSet()
+
+    /**
+     * Whether a downloaded preview should be written to the persistent cache.
+     *
+     * Text, Markdown, images, PDF and DOCX are all kept; unknown formats have no
+     * renderer to exercise offline and are not stored.
+     */
+    fun shouldPersistPreview(kind: FilePreviewKind): Boolean = kind != FilePreviewKind.OTHER
+
+    /**
+     * Whether a failed online preview should fall back to cached bytes.
+     *
+     * A missing/network/read/cache-directory failure falls back for a supported
+     * kind; an explicit host "too large" answer, a parse failure or an unsupported
+     * file does not, so the operator is not shown stale content as if the current
+     * request had succeeded. A `null` failure represents a thrown connection/read
+     * error before any host answer arrived.
+     */
+    fun shouldFallbackToCache(kind: FilePreviewKind, failure: FilePreviewFailure?): Boolean {
+        if (!shouldPersistPreview(kind)) return false
+        return when (failure) {
+            null, FilePreviewFailure.READ, FilePreviewFailure.CACHE -> true
+            FilePreviewFailure.TOO_LARGE,
+            FilePreviewFailure.PDF,
+            FilePreviewFailure.DOCX,
+            FilePreviewFailure.SHARE,
+            -> false
+        }
+    }
+
+    /**
      * The preview bytes currently held in the request-scoped cache directory.
      *
-     * There is no durable per-file preview byte cache yet: [AppViewModel] keeps one
-     * request directory per open sheet and deletes it on the next open/close, so
-     * only a fully loaded open preview counts as locally cached. Everything else
-     * would be a lie in the offline badge.
+     * Kept for compatibility with callers that only know the open preview; the
+     * session files snapshot now uses [cachedPreviewCacheIds] against the
+     * persistent preview cache instead.
      */
     fun activePreviewCacheIds(preview: FilePreviewUiState): Set<String> {
         if (!preview.open || preview.loading || preview.failure != null) return emptySet()

@@ -1,7 +1,10 @@
 package me.shirazu.dshmizar
 
+import me.shirazu.dshmizar.store.PreviewCacheStore
 import me.shirazu.dshmizar.store.SentMediaSource
 import me.shirazu.dshmizar.store.SentMediaStore
+import me.shirazu.mizar.kit.DeliveredFile
+import me.shirazu.mizar.kit.PreviewTarget
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,5 +95,59 @@ class LocalFileCacheTest {
         assertNotNull(stored)
         assertEquals("staged-image", stored!!.readText())
         assertTrue(File(filesDir, "sent-media").isDirectory)
+    }
+
+    @Test
+    fun `clearing file caches removes persistent preview cache and keeps sent media and history`() {
+        val filesDir = File(appDir, "files").apply { mkdirs() }
+        val cacheDir = File(appDir, "cache").apply { mkdirs() }
+        val staged = File(cacheDir, "attachments/pick.jpg").apply {
+            parentFile!!.mkdirs()
+            writeBytes("staged-image".toByteArray())
+        }
+        val sentStore = SentMediaStore(File(filesDir, "sent-media"))
+        val bundle = sentStore.record(
+            sessionId = "s1",
+            promptText = "look",
+            sourceFiles = listOf(
+                SentMediaSource(file = staged, name = "pick.jpg", kind = "image", isImage = true),
+            ),
+            nowMillis = 1L,
+        )
+        assertNotNull(bundle)
+
+        val previewDir = LocalFileCaches.previewCacheDir(filesDir)
+        val previewStore = PreviewCacheStore(previewDir)
+        val previewSource = File(cacheDir, "file-previews/1/report.md").apply {
+            parentFile!!.mkdirs()
+            writeText("report bytes")
+        }
+        val target = PreviewTarget(
+            sessionId = "s1",
+            hostId = "h1",
+            file = DeliveredFile(path = "docs/report.md"),
+        )
+        assertTrue(previewStore.put(target, previewSource, "report.md"))
+        assertTrue(previewDir.isDirectory)
+
+        val historyFile = File(filesDir, "preview-history.json").apply { writeText("{}") }
+        val conversationCache = File(LocalFileCaches.conversationCacheDir(filesDir), "s1.json").apply {
+            parentFile!!.mkdirs()
+            writeText("{}")
+        }
+
+        LocalFileCaches.clear(cacheDir, filesDir)
+
+        assertFalse(previewDir.exists())
+        assertFalse(previewSource.exists())
+        assertFalse(conversationCache.exists())
+        assertFalse(LocalFileCaches.conversationCacheDir(filesDir).exists())
+        assertTrue("sent-media must survive clearing file caches", File(filesDir, "sent-media").isDirectory)
+        val restored = SentMediaStore(File(filesDir, "sent-media")).bundle("s1", "look")
+        assertNotNull(restored)
+        assertEquals(bundle!!.id, restored!!.id)
+        assertTrue(restored.items.isNotEmpty())
+        assertTrue("preview history footprint stays independent", historyFile.isFile)
+        assertEquals("{}", historyFile.readText())
     }
 }

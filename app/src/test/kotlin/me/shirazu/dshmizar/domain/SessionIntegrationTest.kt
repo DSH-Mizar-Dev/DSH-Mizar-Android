@@ -3,7 +3,10 @@ package me.shirazu.dshmizar.domain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import me.shirazu.dshmizar.FilePreviewFailure
+import me.shirazu.dshmizar.FilePreviewKind
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.store.PreviewCacheStore
 import me.shirazu.mizar.kit.ConversationTurn
 import me.shirazu.mizar.kit.DeliveredFile
 import me.shirazu.mizar.kit.DelegationProvenance
@@ -167,6 +170,117 @@ class SessionIntegrationTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `preview cache policy persists supported kinds and falls back only on network failures`() {
+        for (kind in listOf(
+            FilePreviewKind.MARKDOWN,
+            FilePreviewKind.TEXT,
+            FilePreviewKind.IMAGE,
+            FilePreviewKind.PDF,
+            FilePreviewKind.DOCX,
+        )) {
+            assertTrue(kind.name, SessionAttachmentPreview.shouldPersistPreview(kind))
+        }
+        assertFalse(SessionAttachmentPreview.shouldPersistPreview(FilePreviewKind.OTHER))
+
+        // No host answer (network/connection failure), READ or local working-cache setup failure.
+        assertTrue(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.TEXT, null))
+        assertTrue(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.PDF, FilePreviewFailure.READ))
+        assertTrue(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.IMAGE, FilePreviewFailure.CACHE))
+        assertTrue(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.DOCX, FilePreviewFailure.READ))
+
+        // Explicit host/parse answers and unsupported files never masquerade as cache hits.
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.TEXT, FilePreviewFailure.TOO_LARGE))
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.PDF, FilePreviewFailure.PDF))
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.DOCX, FilePreviewFailure.DOCX))
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.TEXT, FilePreviewFailure.SHARE))
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.OTHER, null))
+        assertFalse(SessionAttachmentPreview.shouldFallbackToCache(FilePreviewKind.OTHER, FilePreviewFailure.READ))
+    }
+
+    @Test
+    fun `cached preview ids follow scoped history and persistent store hits`() {
+        val root = Files.createTempDirectory("mizar-preview-cache-ids").toFile()
+        try {
+            val sources = Files.createTempDirectory("mizar-preview-cache-sources").toFile()
+            try {
+                val store = PreviewCacheStore(File(root, "preview-cache"))
+                val sourceA = File(sources, "a.md").apply { writeText("a") }
+                val sourceOtherHost = File(sources, "other-host.md").apply { writeText("other host") }
+                val sourceOtherSession = File(sources, "other-session.md").apply { writeText("other session") }
+                assertTrue(
+                    store.put(
+                        PreviewTarget("s1", "h1", DeliveredFile("docs/a.md")),
+                        sourceA,
+                    ),
+                )
+                assertTrue(
+                    store.put(
+                        PreviewTarget("s1", "h2", DeliveredFile("docs/a.md")),
+                        sourceOtherHost,
+                    ),
+                )
+                assertTrue(
+                    store.put(
+                        PreviewTarget("s2", "h1", DeliveredFile("docs/a.md")),
+                        sourceOtherSession,
+                    ),
+                )
+
+                val cached = historyItem("s1", "h1", "docs/a.md", 300L)
+                val uncached = historyItem("s1", "h1", "docs/b.md", 200L)
+                val otherHost = historyItem("s1", "h2", "docs/a.md", 100L)
+                val otherSession = historyItem("s2", "h1", "docs/a.md", 400L)
+                val history = listOf(cached, uncached, otherHost, otherSession)
+
+                val ids = SessionAttachmentPreview.cachedPreviewCacheIds(
+                    history = history,
+                    sessionId = "s1",
+                    hostId = "h1",
+                    isCached = store::has,
+                )
+                assertEquals(setOf(cached.id), ids)
+
+                // A file cached only under another host/session does not leak into this scope.
+                assertTrue(
+                    SessionAttachmentPreview.cachedPreviewCacheIds(
+                        history = listOf(uncached, otherHost, otherSession),
+                        sessionId = "s1",
+                        hostId = "h1",
+                        isCached = store::has,
+                    ).isEmpty(),
+                )
+
+                assertTrue(store.remove(PreviewTarget("s1", "h1", DeliveredFile("docs/a.md"))))
+                assertTrue(
+                    SessionAttachmentPreview.cachedPreviewCacheIds(
+                        history = history,
+                        sessionId = "s1",
+                        hostId = "h1",
+                        isCached = store::has,
+                    ).isEmpty(),
+                )
+            } finally {
+                sources.deleteRecursively()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `preview target requires complete host session and path scope`() {
+        assertEquals(
+            PreviewTarget("s1", "h1", DeliveredFile("docs/a.md")),
+            SessionAttachmentPreview.previewTargetFor("h1", "s1", "docs/a.md"),
+        )
+        assertNull(SessionAttachmentPreview.previewTargetFor(null, "s1", "docs/a.md"))
+        assertNull(SessionAttachmentPreview.previewTargetFor("", "s1", "docs/a.md"))
+        assertNull(SessionAttachmentPreview.previewTargetFor("h1", null, "docs/a.md"))
+        assertNull(SessionAttachmentPreview.previewTargetFor("h1", "", "docs/a.md"))
+        assertNull(SessionAttachmentPreview.previewTargetFor("h1", "s1", "  "))
     }
 
     @Test

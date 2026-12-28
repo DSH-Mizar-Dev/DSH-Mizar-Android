@@ -50,6 +50,7 @@ import me.shirazu.dshmizar.domain.NarrativeCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
 import me.shirazu.dshmizar.domain.isArchivableSentMedia
 import me.shirazu.dshmizar.store.SentMediaStore
+import me.shirazu.dshmizar.store.PreviewCacheStore
 import me.shirazu.dshmizar.store.toSentMediaSource
 import me.shirazu.dshmizar.domain.ReconnectCoordinator
 import me.shirazu.dshmizar.domain.RouteOutcome
@@ -346,6 +347,8 @@ data class FilePreviewUiState(
     /** The file is real, and not something this screen can draw. */
     val unsupported: Boolean = false,
     val failure: FilePreviewFailure? = null,
+    /** Content came from the persistent preview cache (offline or network fallback). */
+    val fromCache: Boolean = false,
     val sharing: Boolean = false,
     val shareFailure: Boolean = false,
 )
@@ -661,17 +664,30 @@ data class UiState(
  *
  * User-sent media lives under `filesDir/sent-media` and is deliberately absent:
  * clearing preview/draft caches must never erase what the operator already sent.
+ * The persistent preview cache (`filesDir/preview-cache`) is included because
+ * the settings page says delivered files are kept on this phone and can be
+ * cleared from there; preview-history footprints stay in their own store.
  */
 internal object LocalFileCaches {
     val cacheSubdirectories: List<String> = listOf("attachments", "exports", "file-previews")
     const val previewFileName: String = "preview.pdf"
+    const val previewCacheDirectoryName: String = PreviewCacheStore.DIRECTORY_NAME
+    const val conversationCacheDirectoryName: String = "conversation-cache"
 
     fun cacheDirs(cacheDir: File): List<File> =
         cacheSubdirectories.map { name -> File(cacheDir, name) }
 
-    fun clear(cacheDir: File) {
+    fun previewCacheDir(filesDir: File): File = File(filesDir, previewCacheDirectoryName)
+
+    fun conversationCacheDir(filesDir: File): File = File(filesDir, conversationCacheDirectoryName)
+
+    fun clear(cacheDir: File, filesDir: File? = null) {
         cacheDirs(cacheDir).forEach { dir -> runCatching { dir.deleteRecursively() } }
         runCatching { File(cacheDir, previewFileName).delete() }
+        if (filesDir != null) {
+            runCatching { previewCacheDir(filesDir).deleteRecursively() }
+            runCatching { conversationCacheDir(filesDir).deleteRecursively() }
+        }
     }
 }
 
@@ -689,7 +705,6 @@ private data class SessionFilesFoldKey(
     val previewPath: String,
     val previewLoading: Boolean,
     val previewFailure: FilePreviewFailure?,
-    val previewCached: Boolean,
 )
 
 /**
@@ -751,6 +766,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val previewHistoryStore = PreviewHistoryStore.file(
         File(application.filesDir, "preview-history.json"),
     )
+    /** Persistent preview bytes keyed by host/session/path; survives restarts and offline opens. */
+    private val previewCacheStore = PreviewCacheStore(application)
     /** Background-task lists per session, merged without terminal regressions. */
     private val backgroundTaskCache = SessionBackgroundTaskCache()
     /** Phone-local copies of media the operator sent; survives cache clears and restarts. */
@@ -1512,10 +1529,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Open one of the files a turn handed over.
      *
-     * The source is read in protocol slices into one request-scoped cache file.
-     * Text and DOCX display bounded excerpts, images decode from the file, and PDF
-     * keeps only a small window of lazily rendered pages in memory. Every update is
-     * fenced by the request id and by the live socket that supplied the bytes.
+     * Online, the bytes are read in protocol slices into one request-scoped
+     * working copy and, after a successful read, copied into the persistent
+     * preview cache. Offline or after a network read failure a cached copy of the
+     * same host/session/path opens through the same text/image/PDF/DOCX parser;
+     * explicit "too large" and unsupported answers never fall back. Every update
+     * is fenced by the request id and the live socket that supplied the bytes.
      */
     fun openFilePreview(path: String, name: String) {
         val requestId = ++filePreviewGeneration
@@ -1525,6 +1544,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val socket = ownership.current
         val epoch = ownership.currentEpoch
         val kind = FilePreviewPolicy.kindOf(name)
+        val target = SessionAttachmentPreview.previewTargetFor(hostId, sessionId, path)
         _state.update {
             it.copy(
                 filePreview = FilePreviewUiState(
@@ -1540,94 +1560,209 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (socket == null || sessionId == null) {
-            _state.update {
-                if (it.filePreview.requestId != requestId) it
-                else it.copy(filePreview = it.filePreview.copy(loading = false, failure = FilePreviewFailure.READ))
+            if (target != null && previewCacheStore.has(target)) {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) { discardPreviewWorkingCopy(previous) }
+                    val opened = showCachedPreview(
+                        target = target,
+                        name = name,
+                        requestId = requestId,
+                        hostId = hostId,
+                        sessionId = sessionId,
+                        path = path,
+                    )
+                    if (!opened) publishPreviewFailure(requestId, FilePreviewFailure.READ)
+                }
+            } else {
+                publishPreviewFailure(requestId, FilePreviewFailure.READ)
             }
             return
         }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                previous?.parentFile?.deleteRecursively()
-            }
+            withContext(Dispatchers.IO) { discardPreviewWorkingCopy(previous) }
             val source = runCatching {
                 downloadFilePreview(socket, epoch, sessionId, path, name, requestId)
             }.onFailure { note("file.read failed: ${it.message}") }.getOrNull()
-            if (source == null) {
-                _state.update {
-                    if (it.filePreview.requestId == requestId) {
-                        it.copy(
-                            filePreview = it.filePreview.copy(
-                                loading = false,
-                                failure = FilePreviewFailure.READ,
-                            ),
-                        )
-                    } else {
-                        it
-                    }
+            if (source == null || source.failure != null) {
+                val failure = source?.failure
+                source?.let { discardPreviewWorkingCopy(it.file) }
+                if (target != null && SessionAttachmentPreview.shouldFallbackToCache(kind, failure)) {
+                    val opened = showCachedPreview(
+                        target = target,
+                        name = name,
+                        requestId = requestId,
+                        hostId = hostId,
+                        sessionId = sessionId,
+                        path = path,
+                    )
+                    if (opened) return@launch
                 }
+                publishPreviewFailure(requestId, failure ?: FilePreviewFailure.READ)
                 return@launch
             }
             if (_state.value.filePreview.requestId != requestId) {
-                source.file.parentFile?.deleteRecursively()
-                return@launch
-            }
-            val failure = source.failure
-            if (failure != null) {
-                source.file.parentFile?.deleteRecursively()
-                _state.update {
-                    if (it.filePreview.requestId == requestId) {
-                        it.copy(filePreview = it.filePreview.copy(loading = false, failure = failure))
-                    } else {
-                        it
-                    }
-                }
+                discardPreviewWorkingCopy(source.file)
                 return@launch
             }
             val file = source.file
-            if (kind == FilePreviewKind.PDF) {
-                val count = withContext(Dispatchers.IO) { pdfPageCount(file) }
-                if (count == null) {
-                    file.parentFile?.deleteRecursively()
-                    _state.update {
-                        if (it.filePreview.requestId == requestId) {
-                            it.copy(
-                                filePreview = it.filePreview.copy(
-                                    loading = false,
-                                    failure = FilePreviewFailure.PDF,
-                                ),
-                            )
-                        } else {
-                            it
-                        }
-                    }
-                    return@launch
+            if (target != null && SessionAttachmentPreview.shouldPersistPreview(kind)) {
+                withContext(Dispatchers.IO) {
+                    runCatching { previewCacheStore.put(target, file, name) }
                 }
-                _state.update {
-                    if (it.filePreview.requestId == requestId) {
-                        it.copy(
-                            filePreview = it.filePreview.copy(
-                                loading = false,
-                                sourceFile = file,
-                                byteSize = source.byteSize,
-                                pdfPageCount = count,
-                            ),
-                        )
-                    } else {
-                        it
-                    }
-                }
-                if (hostId != null) rememberPreviewHistory(sessionId, hostId, path)
-                return@launch
             }
+            presentPreviewFile(
+                file = file,
+                byteSize = source.byteSize,
+                kind = kind,
+                requestId = requestId,
+                hostId = hostId,
+                sessionId = sessionId,
+                path = path,
+                name = name,
+                fromCache = false,
+            )
+        }
+    }
 
-            var text: String? = null
-            var truncated = false
-            var docxDocument: DocxDocument? = null
-            var docxFailure: FilePreviewFailure? = null
-            when (kind) {
-                FilePreviewKind.MARKDOWN, FilePreviewKind.TEXT -> {
-                    val prefix = withContext(Dispatchers.IO) {
+    private fun publishPreviewFailure(
+        requestId: Long,
+        failure: FilePreviewFailure,
+        fromCache: Boolean = false,
+    ) {
+        _state.update {
+            if (it.filePreview.requestId != requestId) return@update it
+            it.copy(
+                filePreview = it.filePreview.copy(
+                    loading = false,
+                    failure = failure,
+                    fromCache = fromCache,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Copy a persistent cached file into this request's working directory and
+     * display it through the normal parser. Returns false when there is no cache
+     * hit or the working copy cannot be materialized.
+     */
+    private suspend fun showCachedPreview(
+        target: PreviewTarget,
+        name: String,
+        requestId: Long,
+        hostId: String?,
+        sessionId: String?,
+        path: String,
+    ): Boolean {
+        val cached = withContext(Dispatchers.IO) {
+            runCatching { previewCacheStore.get(target) }.getOrNull()
+        } ?: return false
+        if (_state.value.filePreview.requestId != requestId) return true
+        val file = withContext(Dispatchers.IO) {
+            materializeCachedPreview(cached, name, requestId)
+        } ?: return false
+        if (_state.value.filePreview.requestId != requestId) {
+            discardPreviewWorkingCopy(file)
+            return true
+        }
+        presentPreviewFile(
+            file = file,
+            byteSize = file.length(),
+            kind = FilePreviewPolicy.kindOf(name),
+            requestId = requestId,
+            hostId = hostId,
+            sessionId = sessionId,
+            path = path,
+            name = name,
+            fromCache = true,
+        )
+        return true
+    }
+
+    private fun materializeCachedPreview(cached: File, name: String, requestId: Long): File? {
+        val directory = File(getApplication<Application>().cacheDir, "file-previews/$requestId")
+        if (!directory.isDirectory && !directory.mkdirs() && !directory.isDirectory) return null
+        val file = File(directory, FilePreviewPolicy.safeShareName(name))
+        return try {
+            cached.inputStream().use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            }
+            if (file.isFile && file.length() == cached.length()) {
+                file
+            } else {
+                runCatching { file.delete() }
+                null
+            }
+        } catch (_: Throwable) {
+            runCatching { file.delete() }
+            null
+        }
+    }
+
+    /**
+     * Parse one already-local preview file and publish its state.
+     *
+     * Both network downloads and persistent-cache hits go through this path, so
+     * text, Markdown, images, lazy PDF pages and DOCX behave identically offline.
+     */
+    private suspend fun presentPreviewFile(
+        file: File,
+        byteSize: Long,
+        kind: FilePreviewKind,
+        requestId: Long,
+        hostId: String?,
+        sessionId: String?,
+        path: String,
+        name: String,
+        fromCache: Boolean,
+    ) {
+        if (kind == FilePreviewKind.PDF) {
+            val count = withContext(Dispatchers.IO) { pdfPageCount(file) }
+            if (_state.value.filePreview.requestId != requestId) {
+                discardPreviewWorkingCopy(file)
+                return
+            }
+            if (count == null) {
+                discardPreviewWorkingCopy(file)
+                _state.update {
+                    if (it.filePreview.requestId != requestId) it
+                    else it.copy(
+                        filePreview = it.filePreview.copy(
+                            loading = false,
+                            failure = FilePreviewFailure.PDF,
+                            fromCache = fromCache,
+                        ),
+                    )
+                }
+                return
+            }
+            _state.update {
+                if (it.filePreview.requestId == requestId) {
+                    it.copy(
+                        filePreview = it.filePreview.copy(
+                            loading = false,
+                            sourceFile = file,
+                            byteSize = byteSize,
+                            pdfPageCount = count,
+                            fromCache = fromCache,
+                        ),
+                    )
+                } else {
+                    it
+                }
+            }
+            if (hostId != null && sessionId != null) rememberPreviewHistory(sessionId, hostId, path)
+            return
+        }
+
+        var text: String? = null
+        var truncated = false
+        var docxDocument: DocxDocument? = null
+        var docxFailure: FilePreviewFailure? = null
+        when (kind) {
+            FilePreviewKind.MARKDOWN, FilePreviewKind.TEXT -> {
+                val prefix = withContext(Dispatchers.IO) {
+                    runCatching {
                         file.inputStream().use { input ->
                             val output = java.io.ByteArrayOutputStream()
                             val buffer = ByteArray(16 * 1024)
@@ -1640,49 +1775,59 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             output.toByteArray()
                         }
-                    }
-                    text = String(prefix, Charsets.UTF_8)
-                    truncated = source.byteSize > prefix.size
+                    }.getOrNull()
                 }
+                if (prefix == null) {
+                    discardPreviewWorkingCopy(file)
+                    publishPreviewFailure(requestId, FilePreviewFailure.READ, fromCache)
+                    return
+                }
+                text = String(prefix, Charsets.UTF_8)
+                truncated = byteSize > prefix.size
+            }
 
-                FilePreviewKind.DOCX -> {
-                    when (val parsed = withContext(Dispatchers.IO) {
-                        runCatching { DocxPreview.render(file) }.getOrNull()
-                    }) {
-                        is DocxPreviewResult.Document -> docxDocument = parsed.value
-                        DocxPreviewResult.TooLarge -> docxFailure = FilePreviewFailure.TOO_LARGE
-                        DocxPreviewResult.Invalid,
-                        null,
-                        -> docxFailure = FilePreviewFailure.DOCX
-                    }
+            FilePreviewKind.DOCX -> {
+                when (val parsed = withContext(Dispatchers.IO) {
+                    runCatching { DocxPreview.render(file) }.getOrNull()
+                }) {
+                    is DocxPreviewResult.Document -> docxDocument = parsed.value
+                    DocxPreviewResult.TooLarge -> docxFailure = FilePreviewFailure.TOO_LARGE
+                    DocxPreviewResult.Invalid,
+                    null,
+                    -> docxFailure = FilePreviewFailure.DOCX
                 }
+            }
 
-                FilePreviewKind.IMAGE,
-                FilePreviewKind.OTHER,
-                FilePreviewKind.PDF,
-                -> Unit
+            FilePreviewKind.IMAGE,
+            FilePreviewKind.OTHER,
+            FilePreviewKind.PDF,
+            -> Unit
+        }
+        if (_state.value.filePreview.requestId != requestId) {
+            discardPreviewWorkingCopy(file)
+            return
+        }
+        _state.update {
+            if (it.filePreview.requestId == requestId) {
+                it.copy(
+                    filePreview = it.filePreview.copy(
+                        loading = false,
+                        sourceFile = file,
+                        byteSize = byteSize,
+                        text = text,
+                        docxDocument = docxDocument,
+                        truncated = truncated,
+                        unsupported = kind == FilePreviewKind.OTHER,
+                        failure = docxFailure,
+                        fromCache = fromCache,
+                    ),
+                )
+            } else {
+                it
             }
-            _state.update {
-                if (it.filePreview.requestId == requestId) {
-                    it.copy(
-                        filePreview = it.filePreview.copy(
-                            loading = false,
-                            sourceFile = file,
-                            byteSize = source.byteSize,
-                            text = text,
-                            docxDocument = docxDocument,
-                            truncated = truncated,
-                            unsupported = kind == FilePreviewKind.OTHER,
-                            failure = docxFailure,
-                        ),
-                    )
-                } else {
-                    it
-                }
-            }
-            if (docxFailure == null && hostId != null) {
-                rememberPreviewHistory(sessionId, hostId, path)
-            }
+        }
+        if (docxFailure == null && hostId != null && sessionId != null) {
+            rememberPreviewHistory(sessionId, hostId, path)
         }
     }
 
@@ -1712,21 +1857,27 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Re-fold the open session's files page.
      *
-     * The readable cache only ever holds the currently open preview's request
-     * directory, so `cachedIds` is empty unless that preview is the live one.
+     * `cachedIds` asks the persistent preview cache about every preview-history
+     * row scoped to this session and computer, not only the preview open now.
      */
     private fun refreshSessionFiles() {
         val current = _state.value
         val sessionId = current.selectedSessionId
         val hostId = current.host?.hostId
         val history = if (sessionId != null) previewHistoryStore.list(sessionId) else emptyList()
+        val cachedIds = SessionAttachmentPreview.cachedPreviewCacheIds(
+            history = history,
+            sessionId = sessionId,
+            hostId = hostId,
+            isCached = { target -> previewCacheStore.has(target) },
+        )
         val snapshot = SessionAttachmentPreview.aggregateSessionFiles(
             turns = current.turns,
             narrative = current.narrative,
             history = history,
             sessionId = sessionId,
             hostId = hostId,
-            cachedIds = SessionAttachmentPreview.activePreviewCacheIds(current.filePreview),
+            cachedIds = cachedIds,
             workspaceRoot = sessionWorkspaceRoot(current),
             gitPaths = current.workspaceGitDetail?.entries?.map { it.path }.orEmpty(),
         )
@@ -1746,6 +1897,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return cwd ?: state.welcome?.home?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /** Retry the open preview online; a successful download updates the persistent cache. */
     fun retryFilePreview() {
         val preview = _state.value.filePreview
         if (preview.path.isNotBlank() && preview.name.isNotBlank()) {
@@ -1760,9 +1912,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(filePreview = FilePreviewUiState()) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                source?.parentFile?.deleteRecursively()
+                discardPreviewWorkingCopy(source)
             }
         }
+    }
+
+    /**
+     * Delete a request-scoped working copy under `cacheDir/file-previews` only.
+     *
+     * A persistent preview-cache file lives under `filesDir/preview-cache`; even
+     * if a caller ever hands one here, this guard refuses to delete it.
+     */
+    private fun discardPreviewWorkingCopy(file: File?) {
+        if (file == null) return
+        val root = runCatching {
+            File(getApplication<Application>().cacheDir, "file-previews").canonicalFile
+        }.getOrNull() ?: return
+        val candidate = runCatching { file.canonicalFile }.getOrNull() ?: return
+        if (!candidate.path.startsWith(root.path + File.separator)) return
+        runCatching { file.parentFile?.deleteRecursively() }
     }
 
     /**
@@ -4249,8 +4417,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun fileCacheFacts(): SettingsFileCache {
         val app = getApplication<Application>()
-        val roots = listOf(java.io.File(app.filesDir, "conversation-cache")) +
-            LocalFileCaches.cacheDirs(app.cacheDir)
+        val roots = listOf(
+            LocalFileCaches.conversationCacheDir(app.filesDir),
+            LocalFileCaches.previewCacheDir(app.filesDir),
+        ) + LocalFileCaches.cacheDirs(app.cacheDir)
         var files = 0
         var bytes = 0L
         for (root in roots) {
@@ -4278,12 +4448,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             conversationCache.clearAll()
             withContext(Dispatchers.IO) {
-                // Only drafts/previews/exports: filesDir/sent-media is the
-                // operator's already-sent archive and must survive this.
-                LocalFileCaches.clear(app.cacheDir)
+                // Only drafts/previews/exports plus the persistent preview cache:
+                // filesDir/sent-media is the operator's sent archive and must survive.
+                previewCacheStore.clear()
+                LocalFileCaches.clear(app.cacheDir, app.filesDir)
             }
             filePreviewGeneration += 1
             _state.update { it.copy(filePreview = FilePreviewUiState()) }
+            refreshSessionFiles()
         }
     }
 
@@ -7260,7 +7432,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
         // Keep the session files page folded whenever the open session's turns,
-        // narrative, workspace Git paths, host or active preview cache change.
+        // narrative, workspace Git paths, host or preview state change. Cache
+        // mutations also call refreshSessionFiles directly.
         viewModelScope.launch {
             store.state
                 .map { state ->
@@ -7280,9 +7453,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         previewPath = state.filePreview.path,
                         previewLoading = state.filePreview.loading,
                         previewFailure = state.filePreview.failure,
-                        previewCached = SessionAttachmentPreview
-                            .activePreviewCacheIds(state.filePreview)
-                            .isNotEmpty(),
                     )
                 }
                 .distinctUntilChanged()
