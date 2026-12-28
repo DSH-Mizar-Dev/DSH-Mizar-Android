@@ -7,8 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
@@ -22,8 +24,10 @@ import me.shirazu.mizar.kit.HostInfo
 import me.shirazu.mizar.kit.MizarConnection
 import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.PromptResult
+import me.shirazu.mizar.kit.ServerFrame
 import me.shirazu.mizar.kit.SessionListResult
 import me.shirazu.mizar.kit.WIRE_JSON
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -32,6 +36,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import android.os.SystemClock
+import java.util.Collections
 
 /**
  * The local kernel, dialled through the real connection layer.
@@ -105,6 +111,28 @@ class LocalKernelLinkInstrumentedTest {
                 listed.items.any { it.sessionId == created.sessionId },
             )
 
+            val initialNarrative = socket.request(
+                "session.narrative",
+                buildJsonObject { put("sessionId", created.sessionId) },
+                timeoutMillis = REQUEST_TIMEOUT_MILLIS,
+            )?.jsonObject ?: throw AssertionError("session.narrative answered without a result")
+            assertEquals(
+                "a new session starts without narrative segments",
+                0,
+                initialNarrative["segments"]!!.jsonArray.size,
+            )
+            assertTrue("session.narrative carries activeAnswer", initialNarrative.containsKey("activeAnswer"))
+
+            val narrativeEvents = Collections.synchronizedList(mutableListOf<String>())
+            val eventCollector = launch {
+                socket.events().collect { frame ->
+                    if (frame is ServerFrame.Event && frame.name.startsWith("narrative.")) {
+                        narrativeEvents += frame.name
+                    }
+                }
+            }
+            yield()
+
             val prompt = socket.call<PromptResult>(
                 "session.prompt",
                 buildJsonObject {
@@ -143,6 +171,14 @@ class LocalKernelLinkInstrumentedTest {
             assertTrue("turn/start was written: $seenTypes", seenTypes.contains("turn/start"))
             assertTrue("turn/end closed the turn: $seenTypes", seenTypes.contains("turn/end"))
             assertTrue("the user prompt was recorded: $seenTypes", seenTypes.contains("user/message"))
+            assertTrue(
+                "session.messages carries the narrative segments",
+                page?.jsonObject?.containsKey("narratives") == true,
+            )
+            assertTrue(
+                "narrative.update events were pushed: $narrativeEvents",
+                narrativeEvents.contains("narrative.update"),
+            )
 
             val turnEnd = seenRecords
                 .firstOrNull { recordType(it) == "turn/end" }
@@ -150,8 +186,87 @@ class LocalKernelLinkInstrumentedTest {
             assertNotNull("turn/end has a payload", turnEnd)
             val reason = turnEnd!!.jsonObject["reason"]!!.jsonObject
             assertTrue("turn/end names why it ended", reason.containsKey("kind"))
+
+            val finalNarrative = socket.request(
+                "session.narrative",
+                buildJsonObject { put("sessionId", created.sessionId) },
+                timeoutMillis = REQUEST_TIMEOUT_MILLIS,
+            )?.jsonObject ?: throw AssertionError("session.narrative answered without a result")
+            val segments = finalNarrative["segments"]!!.jsonArray
+            assertTrue("the turn recorded a narrative segment", segments.isNotEmpty())
+            val segment = segments.last().jsonObject
+            assertEquals(1, segment["turn"]!!.jsonPrimitive.content.toInt())
+            val phase = segment["phase"]!!.jsonPrimitive.content
+            assertTrue(
+                "the segment settled after the turn: $phase",
+                phase in setOf("completed", "interrupted", "stalled"),
+            )
+            eventCollector.cancel()
         } finally {
             runCatching { socket.disconnect() }
+        }
+    }
+
+    @Test
+    fun theSyncedKernelBootsAndStartsANarrativeInTheHelloLocale() = test {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val pushed = Collections.synchronizedList(mutableListOf<String>())
+        val listener = object : LocalKernelEngine.Listener {
+            override fun onFrame(text: String) {
+                pushed += text
+            }
+        }
+        val engine = LocalKernelEngine(context = context, listener = listener, locale = "zh")
+        try {
+            val boot = engine.boot()
+            assertTrue("the synced kernel booted: ${boot.bootError}", boot.ready)
+            assertTrue("the synced bundle carries narrative.ts", boot.kernelBundleBytes > 56_505)
+
+            val created = engine.call("session.create", "{}")
+            assertTrue("session.create answered ok (${created.error})", created.ok)
+            val sessionId = JSONObject(created.resultJson!!).getString("sessionId")
+
+            val prompt = engine.call(
+                "session.prompt",
+                JSONObject()
+                    .put("sessionId", sessionId)
+                    .put("text", "hello from the local narrative test")
+                    .put("requestId", "instrumentation-narrative-1")
+                    .toString(),
+            )
+            assertTrue("session.prompt answered ok (${prompt.error})", prompt.ok)
+
+            val deadline = SystemClock.elapsedRealtime() + TURN_DEADLINE_MILLIS
+            var segment: JSONObject? = null
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val narrative = engine.call(
+                    "session.narrative",
+                    JSONObject().put("sessionId", sessionId).toString(),
+                )
+                if (narrative.ok) {
+                    val root = JSONObject(narrative.resultJson!!)
+                    val segments = root.optJSONArray("segments")
+                    val last = segments?.optJSONObject((segments.length()) - 1)
+                    if (last != null && last.optString("phase") in setOf("completed", "interrupted", "stalled")) {
+                        segment = last
+                        break
+                    }
+                }
+                delay(100)
+            }
+            val settled = segment ?: throw AssertionError("no settled narrative segment appeared")
+            assertEquals(1, settled.optInt("turn"))
+            val summary = settled.optString("summary")
+            assertTrue(
+                "the hello locale zh reached the kernel: $summary",
+                summary.contains("已停下") || summary.contains("已完成") || summary.contains("已中止"),
+            )
+            assertTrue(
+                "narrative.update events were pushed: $pushed",
+                pushed.any { it.contains("\"event\":\"narrative.update\"") },
+            )
+        } finally {
+            engine.close()
         }
     }
 

@@ -24,8 +24,9 @@ class HostDispatcher internal constructor(private val route: (String, String, St
      *
      * Ops mirror `PlatformHost` in `iOS/LocalKernel/kernel/src/host/host.ts`:
      * `fs.*`, `kv.*`, `http.*`, `log`, `uuid`, `now`, plus the two engine-owned
-     * ones — `frame` (a protocol frame for a connection) and `events.poll` (host
-     * work finished off the JS thread).
+     * ones — `frame` (any server JSON frame for a connection, including
+     * `narrative.update`/`narrative.answer` events and correlated answers) and
+     * `events.poll` (host work finished off the JS thread).
      */
     fun call(op: String, first: String?, second: String?): String =
         route(op, first.orEmpty(), second.orEmpty())

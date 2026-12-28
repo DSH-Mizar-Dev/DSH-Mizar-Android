@@ -59,6 +59,7 @@ class LocalKernelEngine(
     private val kvStore: KernelKeyValueStore = EncryptedPreferencesKernelKeyValueStore(context),
     private val listener: Listener = Listener.NONE,
     httpClient: OkHttpClient? = null,
+    private val locale: String? = null,
 ) : AutoCloseable, LocalKernelLink {
 
     /** The sinks a host (and a test) wants besides logcat. */
@@ -214,6 +215,7 @@ class LocalKernelEngine(
                 token = "local",
                 appVersion = appVersion(),
                 deviceModel = Build.MODEL,
+                locale = locale,
             )
             evalJs(
                 "__mizarSendOn(${scriptString(DEFAULT_CONNECTION)}, ${scriptString(hello)}); " +
@@ -442,11 +444,13 @@ class LocalKernelEngine(
     // MARK: - PoC surface
 
     /**
-     * Send one `kernel.*` request on the default connection and return the answer.
+     * Send one request on the default connection and return the answer.
      *
      * This is the instrumentation self-test's client: encode a frame, hand it to the
      * kernel, read the correlated `ok`/`error` frame back. Real callers use
      * [LocalKernelTransport], which speaks the same frames through `MizarConnection`.
+     * Requests and answers are passed through as opaque JSON, so narrative methods
+     * (`session.narrative`) and any other protocol method work the same way.
      */
     fun call(method: String, payloadJson: String? = null, timeoutMs: Long = 5_000): KernelCall =
         onEngineThread(timeoutMs + 5_000) { callInternal(method, payloadJson, timeoutMs) }

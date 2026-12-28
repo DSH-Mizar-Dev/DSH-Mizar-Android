@@ -76,8 +76,12 @@ class LocalKernelTransport(private val link: LocalKernelLink) : WebSocketTranspo
     /**
      * The next frame the kernel pushed, or `null` once the connection has closed.
      *
-     * Only text frames exist on this transport: the local kernel does not speak the
-     * desktop state channel (turns are observed by polling `session.messages`).
+     * Only text frames exist on this transport. Those frames are opaque JSON:
+     * `welcome`/`ok`/`error`, interaction events, and the `narrative.v1` stream
+     * (`narrative.update` / `narrative.answer`). Narrative snapshots and history
+     * arrive as ordinary correlated answers (`session.narrative`,
+     * `session.messages` with `narratives`). Nothing is filtered or rewritten
+     * here, so a newer kernel can add frames without a transport change.
      */
     override suspend fun receive(): String? {
         val current = connection ?: return null

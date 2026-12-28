@@ -21,8 +21,10 @@ fun interface LocalKernelLink {
  *
  * This is the in-process equivalent of the socket the remote transport dials: the
  * kernel pushes whole JSON frames, the client sends whole JSON frames, and the
- * order is preserved in both directions. Binary frames never appear (the local
- * kernel does not speak the desktop state channel).
+ * order is preserved in both directions. Binary frames never appear: the local
+ * kernel speaks narrative.v1 over text frames (`narrative.update` /
+ * `narrative.answer` events, `session.narrative` and `session.messages`
+ * snapshots) instead of the old desktop binary state channel.
  */
 interface LocalLinkConnection {
     /** The kernel identity's device id from `welcome`; useful for logs. */

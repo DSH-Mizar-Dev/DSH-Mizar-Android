@@ -1,12 +1,29 @@
 package me.shirazu.dshmizar.localagent
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import me.shirazu.mizar.kit.Incoming
+import me.shirazu.mizar.kit.MizarConnection
 import me.shirazu.mizar.kit.MizarError
+import me.shirazu.mizar.kit.ServerFrame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -67,6 +84,66 @@ class LocalKernelTransportTest {
             FakeConnection().also { connections += it }
     }
 
+    /** Answers hello with welcome and `session.narrative` with a narrative snapshot. */
+    private class NarrativeConnection : LocalLinkConnection {
+        override val deviceId: String? = "device-narrative"
+        private val channel = Channel<String>(Channel.UNLIMITED)
+        override val frames: ReceiveChannel<String> = channel
+
+        override fun send(text: String) {
+            val request = Json.parseToJsonElement(text).jsonObject
+            when (request["type"]!!.jsonPrimitive.content) {
+                "hello" -> channel.trySend(WELCOME)
+                "session.narrative" -> {
+                    val id = request["id"]!!.jsonPrimitive.content
+                    channel.trySend(
+                        buildJsonObject {
+                            put("v", 1)
+                            put("type", "ok")
+                            put("id", id)
+                            put(
+                                "result",
+                                buildJsonObject {
+                                    put("sessionId", "s1")
+                                    put("revision", 3)
+                                    put("activeAnswer", JsonNull)
+                                    put(
+                                        "segments",
+                                        buildJsonArray {
+                                            add(
+                                                buildJsonObject {
+                                                    put("segmentId", "turn-1-seg-0")
+                                                    put("turn", 1)
+                                                    put("anchorSeq", 1)
+                                                    put("phase", "completed")
+                                                    put("focus", "已写入 a.txt")
+                                                    put("summary", "已写入 a.txt")
+                                                    put("startedAt", 100)
+                                                    put("endedAt", 200)
+                                                    put("thinking", JsonNull)
+                                                    put("items", buildJsonArray { })
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        }.toString(),
+                    )
+                }
+                else -> error("unexpected request: $text")
+            }
+        }
+
+        fun push(text: String) {
+            channel.trySend(text)
+        }
+
+        override fun close() {
+            channel.close()
+        }
+    }
+
     /** Run one test body with a hard ceiling, so no wait can outlive the suite. */
     private fun test(body: suspend CoroutineScope.() -> Unit) {
         runBlocking {
@@ -122,6 +199,73 @@ class LocalKernelTransportTest {
     }
 
     @Test
+    fun narrativeFramesPassThroughVerbatim() = test {
+        val link = FakeLink()
+        val transport = LocalKernelTransport(link)
+        transport.connect("ws://local:19390/ws")
+        val connection = link.connections.single()
+
+        connection.push(NARRATIVE_UPDATE_EVENT)
+        connection.push(NARRATIVE_ANSWER_EVENT)
+        assertEquals(NARRATIVE_UPDATE_EVENT, transport.receive())
+        assertEquals(NARRATIVE_ANSWER_EVENT, transport.receive())
+    }
+
+    @Test
+    fun narrativeCallsAndEventsTravelThroughMizarConnection() = test {
+        val connection = NarrativeConnection()
+        val transport = LocalKernelTransport(LocalKernelLink { connection })
+        val socket = MizarConnection(
+            configuration = MizarConnection.Configuration(
+                authority = "local:19390",
+                token = "local",
+                requestTimeoutMillis = 2_000,
+                handshakeTimeoutMillis = 2_000,
+            ),
+            makeTransport = { transport },
+        )
+        var events: Deferred<List<ServerFrame.Event>>? = null
+        try {
+            val welcome = socket.connect()
+            assertEquals("d", welcome.deviceId)
+
+            // Subscribe before the kernel pushes anything: events() registers a
+            // subscriber as soon as collection starts (UNDISPATCHED + take(2)).
+            events = async(start = CoroutineStart.UNDISPATCHED) {
+                socket.events().filterIsInstance<ServerFrame.Event>().take(2).toList()
+            }
+
+            val snapshot = socket.request(
+                "session.narrative",
+                buildJsonObject { put("sessionId", "s1") },
+                timeoutMillis = 2_000,
+            ) ?: throw AssertionError("session.narrative answered without a result")
+            val root = snapshot.jsonObject
+            assertEquals("s1", root["sessionId"]!!.jsonPrimitive.content)
+            assertEquals(3, root["revision"]!!.jsonPrimitive.content.toInt())
+            val segment = root["segments"]!!.jsonArray.single().jsonObject
+            assertEquals("turn-1-seg-0", segment["segmentId"]!!.jsonPrimitive.content)
+            assertEquals("completed", segment["phase"]!!.jsonPrimitive.content)
+
+            connection.push(NARRATIVE_UPDATE_EVENT)
+            connection.push(NARRATIVE_ANSWER_EVENT)
+
+            val received = withTimeout(2_000) { events.await() }
+            assertEquals(listOf("narrative.update", "narrative.answer"), received.map { it.name })
+            val update = received[0].data.jsonObject
+            assertEquals("s1", update["sessionId"]!!.jsonPrimitive.content)
+            assertEquals(4, update["revision"]!!.jsonPrimitive.content.toInt())
+            val answer = received[1].data.jsonObject
+            assertEquals("你好", answer["delta"]!!.jsonPrimitive.content)
+            assertEquals("false", answer["full"]!!.jsonPrimitive.content)
+            assertEquals("true", answer["final"]!!.jsonPrimitive.content)
+        } finally {
+            runCatching { events?.cancel() }
+            runCatching { socket.disconnect() }
+        }
+    }
+
+    @Test
     fun closingEndsTheReadLoopAndRefusesSends() = test {
         val link = FakeLink()
         val transport = LocalKernelTransport(link)
@@ -169,5 +313,7 @@ class LocalKernelTransportTest {
         const val WELCOME = """{"v":1,"type":"welcome","hostId":"h","hostName":"n","protocolVersion":1,"home":"/x","deviceId":"d"}"""
         const val OK_FRAME = """{"v":1,"type":"ok","id":"1","result":{}}"""
         const val EVENT_FRAME = """{"v":1,"type":"event","event":"interactions.changed","data":{"approvals":0,"questions":0}}"""
+        const val NARRATIVE_UPDATE_EVENT = """{"v":1,"type":"event","event":"narrative.update","data":{"sessionId":"s1","revision":4,"segment":{"segmentId":"turn-1-seg-0","turn":1,"anchorSeq":1,"phase":"running","focus":"正在思考","summary":null,"startedAt":100,"endedAt":null,"thinking":null,"items":[]}}}"""
+        const val NARRATIVE_ANSWER_EVENT = """{"v":1,"type":"event","event":"narrative.answer","data":{"sessionId":"s1","segmentId":"turn-1-seg-0","turn":1,"delta":"你好","full":false,"final":true}}"""
     }
 }

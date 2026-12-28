@@ -32,7 +32,9 @@ class LocalAgentHost(
     context: Context,
     private val appVersion: String? = null,
     private val deviceModel: String? = android.os.Build.MODEL,
-    private val engineFactory: (Context) -> LocalKernelEngine = { LocalKernelEngine(it) },
+    /** Interface language (`zh`/`en`) sent on the local kernel's boot hello; `null` keeps the kernel default. */
+    private val locale: String? = null,
+    private val engineFactory: (Context) -> LocalKernelEngine = { LocalKernelEngine(it, locale = locale) },
 ) : AutoCloseable {
 
     private val appContext = context.applicationContext

@@ -35,7 +35,7 @@ localagent/
     Envelopes.kt                    {ok,value} / {ok,error} 信封
     KernelKeyValueStore.kt          与 iOS 同名接口；PoC 用 SharedPreferences
     KernelProtocol.kt               client frame：hello / 请求 / 应答解析
-  src/test/...                      JVM：transport 帧规则、交互回答 payload
+  src/test/...                      JVM：transport 帧规则、交互回答 payload、hello capabilities/locale、narrative 帧透传
   src/androidTest/...               设备：PoC 自测 + 真 MizarConnection 一轮 turn
   evidence/                         上一轮 PoC 实测证据（png / logcat / json / txt）
 ```
@@ -101,11 +101,11 @@ $env:GRADLE_USER_HOME='D:\Env\gradle-home-android'
 .\gradlew.bat :localagent:checkKernelBundle   # SHA-256 比对，不一致时失败
 ```
 
-当前副本：56 505 字节，SHA-256
-`0ec1242a2900440da4c3be8249b024622a97dff09a1c69a68a893bb20ee5495b`，与
+当前副本：69 776 字节，SHA-256
+`79c0d08a02b9ac81971825b2bc24f14dfc737a40741857a7e3c94e366f41b038`，与
 `KernelBundle.swift` 解出来的字节完全相同（同一份 esbuild IIFE，`target es2020`，
-全局名 `MizarKernel`）。同步任务刻意**不挂到 preBuild**：跨仓库取文件必须是显式、
-可评审的一步。
+全局名 `MizarKernel`，含 12-21 的 `narrative.ts`）。同步任务刻意**不挂到 preBuild**：
+跨仓库取文件必须是显式、可评审的一步。
 
 ## 桥接方式（为什么长这样）
 
@@ -131,9 +131,13 @@ JNI 能传任意对象，但让 JS 回调对象过桥意味着 Kotlin 要管理 
 3. 定时器：QuickJS 没有事件循环，`setTimeout` 只在 JS 里登记，Kotlin 在每次请求
    前后调 `__mizarPump()` 执行到期回调。PoC 的 host 全是同步完成，这套泵已够用；
    真正的 turn 循环需要「后台结果 → 回到 JS 线程」的通道（生产化工作项）。
-4. 协议：`KernelProtocol` 拼 `hello` 与请求帧；内核把 `welcome`/`ok`/`error`
-   帧通过 `connection.onFrame` 推回，JS 里落地成 `__mizarNativeCall("frame", …)`，
-   Kotlin 按 `id` 关联。连接、帧、方法表全部来自内核自己 —— 客户端只补了信封。
+4. 协议：`KernelProtocol` 拼 `hello`（声明 `stash.v1`/`narrative.v1`/
+   `delegation.portal.v1` capabilities，可带 `locale`）与请求帧；内核把
+   `welcome`/`ok`/`error` 及事件帧（含 `narrative.update`/`narrative.answer`）
+   通过 `connection.onFrame` 推回，JS 里落地成 `__mizarNativeCall("frame", …)`，
+   Kotlin 按 `id` 关联。`LocalKernelTransport` 对文本帧原样透传；
+   `session.narrative`、`session.messages.narratives` 等新方法/字段不做过滤。
+   连接、帧、方法表全部来自内核自己 —— 客户端只补了信封。
 
 线程模型与 iOS 相同：**所有** JS 上下文访问都在一个 `HandlerThread`
 （`mizar-localagent-engine`）上，`boot()`/`call()`/`evaluate()` 阻塞调用方并把
@@ -205,9 +209,11 @@ private suspend fun connectLocal() {
 
 ## 已知限制（本轮有意为之）
 
-- **轮次不是事件驱动**：内核只推交互一族事件（`interactions.changed`/`approval.*`/`question.*`），
-  没有桌面的状态通道和 `turn.settled`；运行中/结束靠 App 现有 `session.messages` 轮询，
-  过程行与结束提示会有最多一个 poll 周期的延迟。
+- **narrative.v1 已由新内核发出，App 侧消费仍待接线**：同步后的内核会推
+  `narrative.update`/`narrative.answer` 事件，并提供 `session.narrative` 快照与
+  `session.messages.narratives`；`LocalKernelTransport` 已原样透传这些帧/调用。
+  当前 App 会话层仍按既有轮询路径刷新（本模块不改 `mizarkit`/App）；本地模式切到
+  `NarrativeReducer` 与流式正文需配合 P0-1/P0-3 的 App 侧接线一起完成。
 - **审批/提问自动回答**：没有卡片；`AUTO_DENY` 拒绝所有审批，提问选第一个选项。真实审批 dock
   接线后停用 responder 即可。
 - **桌面独有方法返回 NOT_IMPLEMENTED**（kit 回退 null）：`usage.overview`、`session.sync`、
