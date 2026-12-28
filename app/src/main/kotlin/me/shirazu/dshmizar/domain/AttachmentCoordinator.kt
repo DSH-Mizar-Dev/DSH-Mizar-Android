@@ -44,7 +44,16 @@ internal class AttachmentCoordinator(
      * the transport. The host advertises its own limits, read once and lowered to
      * this app's own caps by the kit.
      */
-    fun add(file: File, name: String, kind: String, mediaType: String?) {
+    fun add(
+        file: File,
+        name: String,
+        kind: String,
+        mediaType: String?,
+        pixelWidth: Int? = null,
+        pixelHeight: Int? = null,
+        displayFile: File? = null,
+        thumbnailFile: File? = null,
+    ) {
         val current = store.state.value
         val host = current.host ?: return
         val sessionId = current.selectedSessionId ?: return
@@ -73,6 +82,10 @@ internal class AttachmentCoordinator(
                     kind = kind,
                     mediaType = effectiveMediaType,
                     file = file,
+                    pixelWidth = pixelWidth,
+                    pixelHeight = pixelHeight,
+                    displayFile = displayFile,
+                    thumbnailFile = thumbnailFile,
                 ),
                 attachmentBusy = true,
             )
@@ -138,7 +151,7 @@ internal class AttachmentCoordinator(
     /** Drop one staged attachment, and its local copy. */
     fun remove(key: String) {
         val draft = store.state.value.attachments.firstOrNull { it.key == key } ?: return
-        draft.file.delete()
+        deleteDraftFiles(draft)
         store.update { current ->
             current.copy(attachments = current.attachments.filterNot { it.key == key })
         }
@@ -146,9 +159,16 @@ internal class AttachmentCoordinator(
 
     /** Drop every staged attachment after a send, or when the session changes. */
     fun clear() {
-        val files = store.state.value.attachments.map { it.file }
+        val drafts = store.state.value.attachments
         store.update { it.copy(attachments = emptyList(), attachmentBusy = false) }
-        files.forEach { file -> runCatching { file.delete() } }
+        drafts.forEach(::deleteDraftFiles)
+    }
+
+    /** Staged files live in the app cache; the sent-media archive has its own copies. */
+    private fun deleteDraftFiles(draft: DraftAttachment) {
+        listOfNotNull(draft.file, draft.displayFile, draft.thumbnailFile)
+            .distinctBy { file -> file.absolutePath }
+            .forEach { file -> runCatching { file.delete() } }
     }
 
     /** Lowercase hex SHA-256 of a staged file, read in bounded chunks. */

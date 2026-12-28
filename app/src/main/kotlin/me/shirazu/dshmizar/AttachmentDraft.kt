@@ -19,6 +19,12 @@ data class DraftAttachment(
     val progress: Long = 0,
     val readyId: String? = null,
     val error: String? = null,
+    /** Normalized image dimensions, when known, for the local sent-media archive. */
+    val pixelWidth: Int? = null,
+    val pixelHeight: Int? = null,
+    /** Optional derived display image / preview thumbnail kept with the draft. */
+    val displayFile: File? = null,
+    val thumbnailFile: File? = null,
 ) {
     val fraction: Float get() = if (bytes <= 0L) 0f else (progress.toFloat() / bytes).coerceIn(0f, 1f)
 }

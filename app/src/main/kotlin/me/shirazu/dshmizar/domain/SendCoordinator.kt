@@ -1,17 +1,35 @@
 package me.shirazu.dshmizar.domain
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import me.shirazu.dshmizar.DraftAttachment
 import me.shirazu.dshmizar.R
 import me.shirazu.mizar.kit.ConversationItem
 import me.shirazu.mizar.kit.jsonObjectOf
 import me.shirazu.mizar.kit.jsonString
 import java.util.UUID
+
+/**
+ * Whether a staged draft should be copied into the local sent-media archive.
+ *
+ * SVG is excluded because the local archive only keeps raster images and plain
+ * files the phone can preview; an empty list never records anything.
+ */
+internal fun DraftAttachment.isArchivableSentMedia(): Boolean {
+    if (kind != "image" && kind != "file") return false
+    val lowerType = mediaType?.lowercase().orEmpty()
+    if (lowerType == "image/svg+xml") return false
+    return !name.lowercase().endsWith(".svg")
+}
 
 /**
  * Sending a prompt, and asking a turn to stop.
@@ -50,6 +68,14 @@ internal class SendCoordinator(
     private val clearAttachments: () -> Unit,
     /** A stop takes the lock-screen card down without waiting for the host. */
     private val hideCard: () -> Unit,
+    /** File-copy archive work runs here so a large attachment cannot stall the main thread. */
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Copy the accepted send's media into the local archive before staging files
+     * are deleted. Called only after the host accepted the prompt and only with
+     * attachments that are eligible for local retention.
+     */
+    private val archive: (suspend (sessionId: String, promptText: String, attachments: List<DraftAttachment>) -> Unit)? = null,
 ) {
 
     /**
@@ -81,6 +107,7 @@ internal class SendCoordinator(
     ) {
         val current = store.state.value
         val ready = current.attachments.filter { it.readyId != null }
+        val outgoing = ready.filter { it.isArchivableSentMedia() }
         if (message.isBlank() && ready.isEmpty()) {
             onResult(false)
             return
@@ -139,6 +166,20 @@ internal class SendCoordinator(
                     return@launch
                 }
                 accepted = true
+                // Copy the accepted media into private storage before the staging
+                // files are deleted. A refusal, a disconnect or a failed call never
+                // reaches this point, so those drafts stay on the phone and are
+                // never archived as if they had been sent.
+                if (outgoing.isNotEmpty() && archive != null) {
+                    try {
+                        withContext(io) { archive(sessionId, message, outgoing) }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Throwable) {
+                        // Archiving is best effort: the host already owns the send,
+                        // and the remaining refresh/draft cleanup must still run.
+                    }
+                }
                 // The host owns the bytes once the prompt is accepted; the staging
                 // files have done their job and any retry would be a new prompt.
                 clearAttachments()

@@ -47,6 +47,9 @@ import me.shirazu.dshmizar.domain.ConversationPrefetch
 import me.shirazu.dshmizar.domain.ComposerInputCoordinator
 import me.shirazu.dshmizar.domain.NarrativeCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
+import me.shirazu.dshmizar.domain.isArchivableSentMedia
+import me.shirazu.dshmizar.store.SentMediaStore
+import me.shirazu.dshmizar.store.toSentMediaSource
 import me.shirazu.dshmizar.domain.ReconnectCoordinator
 import me.shirazu.dshmizar.domain.RouteOutcome
 import me.shirazu.dshmizar.domain.RouteRace
@@ -481,6 +484,11 @@ data class UiState(
     val activityError: String? = null,
     /** Attachments staged for the next prompt, uploaded in the background. */
     val attachments: List<DraftAttachment> = emptyList(),
+    /**
+     * Bumped when the local sent-media archive changes, so user bubbles re-read
+     * their local copies without polling the store on every recomposition.
+     */
+    val sentMediaRevision: Long = 0L,
     /** The draft and held prompt that belong to the open session. */
     val composer: ComposerInputUiState = ComposerInputUiState(),
     /** The host's advertised attachment limits, read once per connection. */
@@ -637,6 +645,25 @@ data class UiState(
     )
 }
 
+/**
+ * The cache roots the settings file page counts and clears.
+ *
+ * User-sent media lives under `filesDir/sent-media` and is deliberately absent:
+ * clearing preview/draft caches must never erase what the operator already sent.
+ */
+internal object LocalFileCaches {
+    val cacheSubdirectories: List<String> = listOf("attachments", "exports", "file-previews")
+    const val previewFileName: String = "preview.pdf"
+
+    fun cacheDirs(cacheDir: File): List<File> =
+        cacheSubdirectories.map { name -> File(cacheDir, name) }
+
+    fun clear(cacheDir: File) {
+        cacheDirs(cacheDir).forEach { dir -> runCatching { dir.deleteRecursively() } }
+        runCatching { File(cacheDir, previewFileName).delete() }
+    }
+}
+
 private data class SessionFilesFoldKey(
     val sessionId: String?,
     val hostId: String?,
@@ -698,6 +725,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     )
     /** Background-task lists per session, merged without terminal regressions. */
     private val backgroundTaskCache = SessionBackgroundTaskCache()
+    /** Phone-local copies of media the operator sent; survives cache clears and restarts. */
+    internal val sentMediaStore = SentMediaStore(application)
     private val skillCache = FileAgentSkillStore(application)
     private val stashFileStore = StashFileStore(File(application.filesDir, "MizarStash"))
     private val stash = StashCoordinator(
@@ -1929,6 +1958,68 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }.getOrNull()
+
+    /**
+     * Copy one locally archived sent file under the one FileProvider export root
+     * and return a chooser that opens it with the system's own viewer.
+     *
+     * The archived bytes stay in `filesDir/sent-media`; only a temporary export
+     * copy (cleared with the other Cache/ exports) is shared. This path never
+     * touches the host file-preview state or its preview history.
+     */
+    fun prepareSentMediaOpen(
+        sessionId: String,
+        bundleId: String,
+        itemId: String,
+        onReady: (Intent?) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val intent = withContext(Dispatchers.IO) {
+                runCatching { createSentMediaOpenIntent(sessionId, bundleId, itemId) }.getOrNull()
+            }
+            onReady(intent)
+        }
+    }
+
+    private fun createSentMediaOpenIntent(sessionId: String, bundleId: String, itemId: String): Intent? {
+        if (sessionId.isEmpty()) return null
+        val bundle = sentMediaStore.bundleById(bundleId) ?: return null
+        if (bundle.sessionId != sessionId) return null
+        val item = bundle.items.firstOrNull { it.id == itemId } ?: return null
+        val lease = sentMediaStore.lease(bundle.id) ?: return null
+        try {
+            val source = sentMediaStore.itemFile(item, sessionId)
+                ?: sentMediaStore.displayFile(item, sessionId)
+                ?: return null
+            if (!source.isFile) return null
+            val app = getApplication<Application>()
+            val exportRoot = File(app.cacheDir, "exports/sent-media")
+            if (!exportRoot.isDirectory && !exportRoot.mkdirs() && !exportRoot.isDirectory) return null
+            val directory = File(exportRoot, UUID.randomUUID().toString())
+            if (!directory.mkdirs() && !directory.isDirectory) return null
+            val copy = File(directory, FilePreviewPolicy.safeShareName(item.name.ifBlank { source.name }))
+            source.copyTo(copy, overwrite = false)
+            val uri = FileProvider.getUriForFile(
+                app,
+                "${BuildConfig.APPLICATION_ID}.fileprovider",
+                copy,
+            )
+            val mediaType = item.mediaType
+                .takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                ?: FilePreviewPolicy.mediaType(copy.name)
+            val view = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mediaType)
+                clipData = ClipData.newUri(app.contentResolver, copy.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            return Intent.createChooser(view, item.name).apply {
+                clipData = view.clipData
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        } finally {
+            lease.close()
+        }
+    }
 
     // ── password reset, sign-in, invite ──────────────────────────────────────
 
@@ -4095,12 +4186,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun fileCacheFacts(): SettingsFileCache {
         val app = getApplication<Application>()
-        val roots = listOf(
-            java.io.File(app.filesDir, "conversation-cache"),
-            java.io.File(app.cacheDir, "attachments"),
-            java.io.File(app.cacheDir, "exports"),
-            java.io.File(app.cacheDir, "file-previews"),
-        )
+        val roots = listOf(java.io.File(app.filesDir, "conversation-cache")) +
+            LocalFileCaches.cacheDirs(app.cacheDir)
         var files = 0
         var bytes = 0L
         for (root in roots) {
@@ -4128,10 +4215,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             conversationCache.clearAll()
             withContext(Dispatchers.IO) {
-                runCatching { java.io.File(app.cacheDir, "attachments").deleteRecursively() }
-                runCatching { java.io.File(app.cacheDir, "exports").deleteRecursively() }
-                runCatching { java.io.File(app.cacheDir, "file-previews").deleteRecursively() }
-                runCatching { java.io.File(app.cacheDir, "preview.pdf").delete() }
+                // Only drafts/previews/exports: filesDir/sent-media is the
+                // operator's already-sent archive and must survive this.
+                LocalFileCaches.clear(app.cacheDir)
             }
             filePreviewGeneration += 1
             _state.update { it.copy(filePreview = FilePreviewUiState()) }
@@ -5625,14 +5711,63 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         transport = { ownership.current?.let { socket -> AttachmentUploader(socket.attachmentRpc()) } },
     )
 
-    fun addAttachment(file: File, name: String, kind: String, mediaType: String?) =
-        attachments.add(file, name, kind, mediaType)
+    fun addAttachment(
+        file: File,
+        name: String,
+        kind: String,
+        mediaType: String?,
+        pixelWidth: Int? = null,
+        pixelHeight: Int? = null,
+        displayFile: File? = null,
+        thumbnailFile: File? = null,
+    ) = attachments.add(
+        file = file,
+        name = name,
+        kind = kind,
+        mediaType = mediaType,
+        pixelWidth = pixelWidth,
+        pixelHeight = pixelHeight,
+        displayFile = displayFile,
+        thumbnailFile = thumbnailFile,
+    )
 
     /** Drop one staged attachment, and its local copy. */
     fun removeAttachment(key: String) = attachments.remove(key)
 
     /** Drop every staged attachment after a send, or when the session changes. */
     fun clearAttachments() = attachments.clear()
+
+    /**
+     * Archive accepted media into private storage and wake user bubbles.
+     *
+     * Runs on the send coordinator's IO dispatcher while the staged files still
+     * exist; a failure here is logged but never changes the accepted result.
+     */
+    private suspend fun archiveSentMedia(
+        sessionId: String,
+        promptText: String,
+        drafts: List<DraftAttachment>,
+    ) {
+        if (sessionId.isEmpty()) return
+        val sources = drafts
+            .filter { it.isArchivableSentMedia() }
+            .map { it.toSentMediaSource() }
+        if (sources.isEmpty()) return
+        val bundle = runCatching {
+            sentMediaStore.record(
+                sessionId = sessionId,
+                promptText = promptText,
+                sourceFiles = sources,
+                rawUserText = promptText,
+            )
+        }.onFailure { error ->
+            note("sent media archive failed: ${error.message}")
+        }.getOrNull()
+        if (bundle != null) {
+            note("sent media archived: ${bundle.id} (${bundle.items.size} item(s))")
+        }
+        _state.update { it.copy(sentMediaRevision = sentMediaStore.revision) }
+    }
 
     // ── sending and stopping ────────────────────────────────────────────────
     //
@@ -5650,6 +5785,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         readOnce = { conversation.readOnce() },
         clearAttachments = { attachments.clear() },
         hideCard = { liveTurn.hide() },
+        io = Dispatchers.IO,
+        archive = { sessionId, promptText, drafts ->
+            archiveSentMedia(sessionId, promptText, drafts)
+        },
     )
 
     private val composerInput = ComposerInputCoordinator(

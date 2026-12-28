@@ -204,7 +204,15 @@ internal fun ConversationList(
             )
         }
     }
+    val sentMediaOccurrences = remember(state.conversation, state.turns) {
+        if (state.turns.isEmpty()) {
+            SentMediaPresentation.occurrences(state.conversation)
+        } else {
+            SentMediaPresentation.occurrencesFromTurns(state.turns)
+        }
+    }
     CompositionLocalProvider(LocalDensity provides readingDensity) {
+    CompositionLocalProvider(LocalSentMediaOccurrences provides sentMediaOccurrences) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -323,6 +331,7 @@ internal fun ConversationList(
 
         // The very end of the page, where the scroll anchors.
         item(key = "bottom") { Spacer(Modifier.height(1.dp)) }
+    }
     }
     }
 }

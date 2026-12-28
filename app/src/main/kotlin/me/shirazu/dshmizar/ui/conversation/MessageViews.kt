@@ -9,20 +9,26 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import me.shirazu.dshmizar.ui.design.Glass
 import me.shirazu.dshmizar.ui.design.shapedClickable
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -53,10 +59,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -69,9 +77,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import me.shirazu.dshmizar.R
+import me.shirazu.dshmizar.store.SentMediaBundle
+import me.shirazu.dshmizar.store.SentMediaItem
+import me.shirazu.dshmizar.store.SentMediaStore
+import me.shirazu.dshmizar.store.isAutoPlaceholderPrompt
+import me.shirazu.dshmizar.store.normalizePromptKey
 import me.shirazu.dshmizar.ui.Format
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.ContinuousCornerShape
@@ -80,8 +96,11 @@ import me.shirazu.dshmizar.ui.design.LocalReduceMotion
 import me.shirazu.dshmizar.ui.design.LocalSlowTypewriter
 import me.shirazu.dshmizar.ui.design.Radius
 import me.shirazu.dshmizar.ui.design.Space
+import me.shirazu.mizar.kit.ConversationAttachment
 import me.shirazu.mizar.kit.ConversationItem
+import me.shirazu.mizar.kit.ConversationTurn
 import me.shirazu.mizar.kit.TypewriterPlan
+import java.io.File
 
 /**
  * The voices of a conversation, ported from iOS `Views/ConversationView.swift`.
@@ -91,6 +110,124 @@ import me.shirazu.mizar.kit.TypewriterPlan
  * back for "what did I ask". The agent's answer is not a bubble at all -- it is
  * the page, full width, set like text to be read, because that is what it is.
  */
+
+/** The local archive of media the operator sent, provided by the session screen. */
+internal val LocalSentMediaStore = staticCompositionLocalOf<SentMediaStore?> { null }
+
+/** The session whose local archive a user bubble reads. */
+internal val LocalSentMediaSessionId = staticCompositionLocalOf<String?> { null }
+
+/** Bumped when the archive changes, so bubbles re-query without polling. */
+internal val LocalSentMediaRevision = staticCompositionLocalOf<Long> { 0L }
+
+/** Occurrence-from-end index of every user message, keyed by item id. */
+internal val LocalSentMediaOccurrences = staticCompositionLocalOf<Map<String, Int>> { emptyMap() }
+
+/** Open one archived user file (`bundleId`, `itemId`) through the system viewer. */
+internal val LocalSentMediaOpenFile = staticCompositionLocalOf<((String, String) -> Unit)?> { null }
+
+internal data class SentMediaImageModel(
+    val item: SentMediaItem,
+    /** What the bubble draws: thumbnail, then display image, then original. */
+    val previewFile: File?,
+    /** What the fullscreen viewer draws: display image, then original, then thumbnail. */
+    val fullFile: File?,
+)
+
+internal data class SentMediaFileModel(
+    val item: SentMediaItem,
+    val file: File?,
+)
+
+internal data class SentMediaLocalModel(
+    val bundleId: String,
+    val images: List<SentMediaImageModel>,
+    val files: List<SentMediaFileModel>,
+    val hideText: Boolean,
+)
+
+/**
+ * What a user bubble draws for its attachments.
+ *
+ * A recorded local bundle wins over the host's metadata-only attachment list;
+ * without one the existing attachment chips and text stay exactly as before.
+ */
+internal sealed interface SentMediaBubbleModel {
+    data class Local(val content: SentMediaLocalModel) : SentMediaBubbleModel
+    data class Fallback(val attachments: List<ConversationAttachment>) : SentMediaBubbleModel
+}
+
+/** Pure mapping and prompt-occurrence helpers for locally archived sent media. */
+internal object SentMediaPresentation {
+
+    /**
+     * Every user message's occurrence-from-end index for its normalized text.
+     *
+     * The newest message with a given text is `0`, the one before it `1`, and so
+     * on. Sent media is keyed by prompt text, so repeated placeholders such as
+     * `[Photo]` need this to find the bundle that belongs to their own send.
+     */
+    fun occurrences(items: List<ConversationItem>): Map<String, Int> {
+        val totals = mutableMapOf<String, Int>()
+        val fromStart = mutableMapOf<String, Int>()
+        val keysById = mutableMapOf<String, String>()
+        val orderedIds = mutableListOf<String>()
+        for (item in items) {
+            if (item !is ConversationItem.Message || item.role != ConversationItem.Role.USER) continue
+            val key = normalizePromptKey(item.text)
+            val seen = totals[key] ?: 0
+            fromStart[item.id] = seen
+            keysById[item.id] = key
+            totals[key] = seen + 1
+            orderedIds += item.id
+        }
+        val result = HashMap<String, Int>(orderedIds.size)
+        for (id in orderedIds) {
+            val start = fromStart[id] ?: continue
+            val key = keysById[id] ?: continue
+            val total = totals[key] ?: continue
+            result[id] = total - 1 - start
+        }
+        return result
+    }
+
+    fun occurrencesFromTurns(turns: List<ConversationTurn>): Map<String, Int> =
+        occurrences(turns.flatMap { turn -> turn.items.sortedWith(ConversationItem.PRECEDES) })
+
+    fun bubbleModel(
+        text: String,
+        attachments: List<ConversationAttachment>,
+        bundle: SentMediaBundle?,
+        thumbnailFile: (SentMediaItem) -> File? = { null },
+        displayFile: (SentMediaItem) -> File? = { null },
+        itemFile: (SentMediaItem) -> File? = { null },
+    ): SentMediaBubbleModel {
+        if (bundle == null || bundle.items.isEmpty()) {
+            return SentMediaBubbleModel.Fallback(attachments)
+        }
+        val images = bundle.items.filter { it.isImage }.map { item ->
+            val display = displayFile(item)
+            val thumbnail = thumbnailFile(item)
+            val original = itemFile(item)
+            SentMediaImageModel(
+                item = item,
+                previewFile = thumbnail ?: display ?: original,
+                fullFile = display ?: original ?: thumbnail,
+            )
+        }
+        val files = bundle.items.filterNot { it.isImage }.map { item ->
+            SentMediaFileModel(item = item, file = itemFile(item) ?: displayFile(item))
+        }
+        return SentMediaBubbleModel.Local(
+            SentMediaLocalModel(
+                bundleId = bundle.id,
+                images = images,
+                files = files,
+                hideText = bundle.isMediaOnlyPlaceholder || isAutoPlaceholderPrompt(text),
+            ),
+        )
+    }
+}
 
 /** One item, drawn by kind. */
 @Composable
@@ -106,7 +243,8 @@ internal fun ConversationItemView(
     when (item) {
         is ConversationItem.Message -> when (item.role) {
             ConversationItem.Role.USER -> UserBubble(
-                item.text,
+                itemId = item.id,
+                text = item.text,
                 tail = isLastPrompt,
                 onCopy = onCopy,
                 onEditPrompt = onEditPrompt,
@@ -221,124 +359,269 @@ private fun MessageText(
 /** The operator's words: a gradient bubble on the right, with the quiet tail. */
 @Composable
 private fun UserBubble(
+    itemId: String,
     text: String,
     tail: Boolean,
     onCopy: (String) -> Unit,
     onEditPrompt: (String) -> Unit,
-    attachments: List<me.shirazu.mizar.kit.ConversationAttachment> = emptyList(),
+    attachments: List<ConversationAttachment> = emptyList(),
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var menuOpen by remember(text) { mutableStateOf(false) }
     var selecting by remember(text) { mutableStateOf(false) }
     val longPressLabel = stringResource(R.string.message_actions)
+
+    val store = LocalSentMediaStore.current
+    val sessionId = LocalSentMediaSessionId.current
+    val revision = LocalSentMediaRevision.current
+    val occurrence = LocalSentMediaOccurrences.current[itemId] ?: 0
+    val bundle = remember(store, sessionId, revision, occurrence, text) {
+        if (store != null && !sessionId.isNullOrEmpty()) {
+            store.bundle(sessionId, text, occurrence)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(store, sessionId, bundle?.id) {
+        val lease = if (store != null && bundle != null) store.lease(bundle.id) else null
+        onDispose { lease?.close() }
+    }
+    val openFile = LocalSentMediaOpenFile.current
+    val bubbleModel = remember(bundle, revision, store, sessionId, text, attachments) {
+        SentMediaPresentation.bubbleModel(
+            text = text,
+            attachments = attachments,
+            bundle = bundle,
+            thumbnailFile = { item -> store?.thumbnailFile(item, sessionId.orEmpty()) },
+            displayFile = { item -> store?.displayFile(item, sessionId.orEmpty()) },
+            itemFile = { item -> store?.itemFile(item, sessionId.orEmpty()) },
+        )
+    }
+    val local = bubbleModel as? SentMediaBubbleModel.Local
+    val hideText = local?.content?.hideText == true
+
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(horizontalAlignment = Alignment.End) {
-            // What was sent with it. The bytes went to the host and are gone from
-            // this phone; the name and the size are all that is left to say so.
-            if (attachments.isNotEmpty()) {
-                attachments.forEach { attachment ->
-                    AttachmentChip(attachment)
-                    Spacer(Modifier.height(4.dp))
-                }
-                Spacer(Modifier.height(2.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .then(
-                        if (selecting) {
-                            Modifier
+            when (bubbleModel) {
+                is SentMediaBubbleModel.Local -> {
+                    val content = bubbleModel.content
+                    content.images.forEach { image ->
+                        SentMediaImage(image)
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    content.files.forEach { file ->
+                        val open = if (file.file != null && openFile != null) {
+                            { openFile(content.bundleId, file.item.id) }
                         } else {
-                            Modifier.pointerInput(text) {
-                                detectTapGestures(
-                                    onLongPress = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        menuOpen = true
-                                    },
-                                )
-                            }
-                        },
-                    )
-                    .semantics {
-                        onLongClick(label = longPressLabel) {
-                            menuOpen = true
-                            true
+                            null
                         }
-                    },
-            ) {
-                SelectionContainer {
-                    SentBubbleBody(text = text, tail = tail, onCopy = onCopy)
+                        AttachmentChip(
+                            attachment = file.item.toConversationAttachment(),
+                            onClick = open,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    if (content.images.isNotEmpty() || content.files.isNotEmpty()) {
+                        Spacer(Modifier.height(2.dp))
+                    }
                 }
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.message_copy)) },
-                        leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onCopy(text)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.message_edit)) },
-                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            onEditPrompt(text)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.message_select)) },
-                        leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            selecting = true
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.message_selection_enabled),
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.message_share)) },
-                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
-                        onClick = {
-                            menuOpen = false
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, text)
+
+                is SentMediaBubbleModel.Fallback -> {
+                    // What was sent with it. The bytes went to the host and are gone from
+                    // this phone; the name and the size are all that is left to say so.
+                    if (bubbleModel.attachments.isNotEmpty()) {
+                        bubbleModel.attachments.forEach { attachment ->
+                            AttachmentChip(attachment)
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        Spacer(Modifier.height(2.dp))
+                    }
+                }
+            }
+            if (!hideText) {
+                Box(
+                    modifier = Modifier
+                        .then(
+                            if (selecting) {
+                                Modifier
+                            } else {
+                                Modifier.pointerInput(text) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            menuOpen = true
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                        .semantics {
+                            onLongClick(label = longPressLabel) {
+                                menuOpen = true
+                                true
                             }
-                            runCatching {
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        send,
-                                        context.getString(R.string.message_share),
-                                    ),
-                                )
-                            }.onFailure {
+                        },
+                ) {
+                    SelectionContainer {
+                        SentBubbleBody(text = text, tail = tail, onCopy = onCopy)
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.message_copy)) },
+                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onCopy(text)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.message_edit)) },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                onEditPrompt(text)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.message_select)) },
+                            leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                selecting = true
                                 Toast.makeText(
                                     context,
-                                    context.getString(R.string.message_share_unavailable),
+                                    context.getString(R.string.message_selection_enabled),
                                     Toast.LENGTH_SHORT,
                                 ).show()
-                            }
-                        },
-                    )
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.message_share)) },
+                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            onClick = {
+                                menuOpen = false
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                runCatching {
+                                    context.startActivity(
+                                        Intent.createChooser(
+                                            send,
+                                            context.getString(R.string.message_share),
+                                        ),
+                                    )
+                                }.onFailure {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.message_share_unavailable),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+/** One locally archived image, drawn from the phone's private copy and opened fullscreen. */
+@Composable
+private fun SentMediaImage(image: SentMediaImageModel) {
+    var fullscreen by remember(image.item.id) { mutableStateOf(false) }
+    val full = image.fullFile
+    val preview = image.previewFile
+    if (preview == null) {
+        AttachmentChip(
+            attachment = image.item.toConversationAttachment(),
+            onClick = if (full != null) ({ fullscreen = true }) else null,
+        )
+    } else {
+        val ratio = remember(image.item.pixelWidth, image.item.pixelHeight) {
+            val width = image.item.pixelWidth
+            val height = image.item.pixelHeight
+            if (width != null && height != null && width > 0 && height > 0) {
+                (width.toFloat() / height.toFloat()).coerceIn(0.55f, 1.8f)
+            } else {
+                1.2f
+            }
+        }
+        val description = stringResource(R.string.conv_image_caption, image.item.name)
+        Box(
+            modifier = Modifier
+                .width(190.dp)
+                .aspectRatio(ratio)
+                .clip(Corner.md)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .then(
+                    if (full != null) Modifier.clickable { fullscreen = true } else Modifier,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = preview,
+                contentDescription = description,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+    if (fullscreen && full != null) {
+        SentMediaLightbox(file = full, name = image.item.name, onClose = { fullscreen = false })
+    }
+}
+
+/** Minimal fullscreen viewer for a locally archived picture. */
+@Composable
+private fun SentMediaLightbox(file: File, name: String, onClose: () -> Unit) {
+    val closeLabel = stringResource(R.string.conv_image_close)
+    val description = stringResource(R.string.conv_image_caption, name)
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = file,
+                contentDescription = description,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = closeLabel,
+                tint = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(18.dp)
+                    .size(28.dp)
+                    .shapedClickable(CircleShape, onClick = onClose),
+            )
+        }
+    }
+}
+
 /** One file a sent message carried, as the host stored it. */
 @Composable
-private fun AttachmentChip(attachment: me.shirazu.mizar.kit.ConversationAttachment) {
+private fun AttachmentChip(
+    attachment: ConversationAttachment,
+    onClick: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier
             .background(MaterialTheme.colorScheme.surfaceContainerHigh, Corner.sm)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 9.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

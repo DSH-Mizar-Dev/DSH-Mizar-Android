@@ -200,6 +200,38 @@ class AttachmentCoordinatorTest {
     }
 
     @Test
+    fun `an image keeps its pixel size and derived files on the draft until clearing`() {
+        val f = Fixture()
+        val file = file(120, "shot.png")
+        val display = file(80, "display.jpg")
+        val thumbnail = file(20, "thumb.jpg")
+
+        f.coordinator.add(
+            file = file,
+            name = "shot.png",
+            kind = "image",
+            mediaType = "image/png",
+            pixelWidth = 1024,
+            pixelHeight = 768,
+            displayFile = display,
+            thumbnailFile = thumbnail,
+        )
+
+        val row = f.rows.single()
+        assertNotNull(row.readyId)
+        assertEquals(1024, row.pixelWidth)
+        assertEquals(768, row.pixelHeight)
+        assertEquals(display, row.displayFile)
+        assertEquals(thumbnail, row.thumbnailFile)
+
+        f.coordinator.clear()
+        assertTrue(f.rows.isEmpty())
+        assertFalse(file.exists())
+        assertFalse(display.exists())
+        assertFalse(thumbnail.exists())
+    }
+
+    @Test
     fun `a document is not given a media type it cannot have`() {
         val f = Fixture()
 

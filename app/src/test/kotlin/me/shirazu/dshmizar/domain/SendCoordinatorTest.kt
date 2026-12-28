@@ -45,6 +45,9 @@ class SendCoordinatorTest {
         var hides = 0
         var reloads = 0
         var reads = 0
+        val archived = mutableListOf<Triple<String, String, List<DraftAttachment>>>()
+        val events = mutableListOf<String>()
+        var archiveFailure: Throwable? = null
 
         /** What a read puts into the transcript, given which read it is. */
         var onRead: ((Int) -> Unit)? = null
@@ -62,8 +65,17 @@ class SendCoordinatorTest {
                 reads += 1
                 onRead?.invoke(reads)
             },
-            clearAttachments = { clears += 1 },
+            clearAttachments = {
+                clears += 1
+                events += "clear"
+            },
             hideCard = { hides += 1 },
+            io = Dispatchers.Unconfined,
+            archive = { sessionId, promptText, attachments ->
+                events += "archive"
+                archived += Triple(sessionId, promptText, attachments)
+                archiveFailure?.let { throw it }
+            },
         )
 
         val ui get() = state.value
@@ -106,15 +118,22 @@ class SendCoordinatorTest {
             key: String,
             readyId: String? = "up-$key",
             error: String? = null,
+            name: String = "$key.png",
+            kind: String = "image",
+            mediaType: String = "image/png",
+            pixelWidth: Int? = null,
+            pixelHeight: Int? = null,
         ): DraftAttachment = DraftAttachment(
             key = key,
-            name = "$key.png",
+            name = name,
             bytes = 10,
-            kind = "image",
-            mediaType = "image/png",
-            file = File("staging/$key.png"),
+            kind = kind,
+            mediaType = mediaType,
+            file = File("staging/$name"),
             readyId = readyId,
             error = error,
+            pixelWidth = pixelWidth,
+            pixelHeight = pixelHeight,
         )
 
         fun userMessage(text: String): ConversationItem.Message =
@@ -397,5 +416,105 @@ class SendCoordinatorTest {
 
         assertEquals(0, f.server.cancels.size)
         assertEquals(0, f.hides)
+    }
+
+    @Test
+    fun `an accepted attachment send archives before clearing the drafts`() {
+        val f = Fixture()
+        f.state.value = f.ui.copy(
+            attachments = listOf(draft("photo", pixelWidth = 1600, pixelHeight = 1200)),
+        )
+
+        f.coordinator.send("", steer = false)
+        f.settle()
+
+        assertEquals(1, f.archived.size)
+        val (sessionId, promptText, attachments) = f.archived.single()
+        assertEquals("s1", sessionId)
+        assertEquals("media-only send keeps the original blank prompt text", "", promptText)
+        assertEquals(1, attachments.size)
+        assertEquals(1600, attachments.single().pixelWidth)
+        assertEquals(1200, attachments.single().pixelHeight)
+        assertEquals("the copy must happen before the staged files are deleted", listOf("archive", "clear"), f.events)
+        assertEquals(1, f.clears)
+    }
+
+    @Test
+    fun `an accepted typed prompt archives its original text`() {
+        val f = Fixture()
+        f.state.value = f.ui.copy(attachments = listOf(draft("photo")))
+
+        f.coordinator.send("look at this")
+        f.settle()
+
+        assertEquals("look at this", f.archived.single().second)
+        assertEquals(listOf("archive", "clear"), f.events)
+    }
+
+    @Test
+    fun `a refused prompt keeps the drafts and never archives them`() {
+        val f = Fixture()
+        f.server.answer = PromptResult(accepted = false)
+        f.state.value = f.ui.copy(attachments = listOf(draft("photo")))
+
+        f.coordinator.send("hello")
+        f.settle()
+
+        assertTrue(f.archived.isEmpty())
+        assertEquals(0, f.clears)
+        assertTrue(f.events.isEmpty())
+    }
+
+    @Test
+    fun `a failed or disconnected send never archives the drafts`() {
+        val failed = Fixture()
+        failed.server.promptFailure = IllegalStateException("socket gone")
+        failed.state.value = failed.ui.copy(attachments = listOf(draft("photo")))
+        failed.coordinator.send("hello")
+        failed.settle()
+        assertTrue(failed.archived.isEmpty())
+        assertEquals(0, failed.clears)
+
+        val offline = Fixture(connected = false)
+        offline.state.value = offline.ui.copy(attachments = listOf(draft("photo")))
+        offline.coordinator.send("hello")
+        offline.settle()
+        assertTrue(offline.archived.isEmpty())
+        assertEquals(0, offline.clears)
+    }
+
+    @Test
+    fun `plain messages and svg-only attachments are never archived`() {
+        val plain = Fixture()
+        plain.coordinator.send("hello")
+        plain.settle()
+        assertTrue(plain.archived.isEmpty())
+
+        val svg = Fixture()
+        svg.state.value = svg.ui.copy(
+            attachments = listOf(
+                draft("vector", name = "icon.svg", kind = "file", mediaType = "image/svg+xml"),
+            ),
+        )
+        svg.coordinator.send("look")
+        svg.settle()
+        assertTrue("SVG has no local raster preview to archive", svg.archived.isEmpty())
+        assertEquals(1, svg.clears)
+    }
+
+    @Test
+    fun `an archive failure does not undo an accepted send or keep its drafts`() {
+        val f = Fixture()
+        f.archiveFailure = IllegalStateException("disk full")
+        f.state.value = f.ui.copy(attachments = listOf(draft("photo")))
+        val results = mutableListOf<Boolean>()
+
+        f.coordinator.send("hello", onResult = results::add)
+        f.settle()
+
+        assertEquals(listOf(true), results)
+        assertEquals(1, f.clears)
+        assertEquals(1, f.reloads)
+        assertNull(f.ui.problem)
     }
 }

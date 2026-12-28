@@ -3,6 +3,7 @@ package me.shirazu.dshmizar.ui.conversation
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -148,13 +149,31 @@ fun SessionScreen(
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             val staged = stageAttachment(context, uri, image = true) ?: return@launch
-            model.addAttachment(staged.file, staged.name, staged.kind, staged.mediaType)
+            model.addAttachment(
+                file = staged.file,
+                name = staged.name,
+                kind = staged.kind,
+                mediaType = staged.mediaType,
+                pixelWidth = staged.pixelWidth,
+                pixelHeight = staged.pixelHeight,
+                displayFile = staged.displayFile,
+                thumbnailFile = staged.thumbnailFile,
+            )
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             val staged = stageAttachment(context, uri, image = false) ?: return@launch
-            model.addAttachment(staged.file, staged.name, staged.kind, staged.mediaType)
+            model.addAttachment(
+                file = staged.file,
+                name = staged.name,
+                kind = staged.kind,
+                mediaType = staged.mediaType,
+                pixelWidth = staged.pixelWidth,
+                pixelHeight = staged.pixelHeight,
+                displayFile = staged.displayFile,
+                thumbnailFile = staged.thumbnailFile,
+            )
         }
     }
     val dictationPermission = rememberLauncherForActivityResult(
@@ -798,9 +817,27 @@ fun SessionScreen(
                         onRefresh = { model.refreshConversation() },
                         modifier = Modifier.fillMaxSize(),
                     ) {
+                        val openError = stringResource(R.string.file_preview_share_failed)
                         CompositionLocalProvider(
                             LocalUriHandler provides localFileUriHandler,
                             LocalLocalFileLinksEnabled provides state.advancedFeaturesUnlocked,
+                            LocalSentMediaStore provides model.sentMediaStore,
+                            LocalSentMediaSessionId provides state.selectedSessionId,
+                            LocalSentMediaRevision provides state.sentMediaRevision,
+                            LocalSentMediaOpenFile provides { bundleId, itemId ->
+                                val sessionId = state.selectedSessionId
+                                if (sessionId != null) {
+                                    model.prepareSentMediaOpen(sessionId, bundleId, itemId) { intent ->
+                                        if (intent == null) {
+                                            Toast.makeText(context, openError, Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            runCatching { context.startActivity(intent) }.onFailure {
+                                                Toast.makeText(context, openError, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                         ) {
                             ProvideConversationImages(
                                 presenter = conversationImages,

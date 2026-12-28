@@ -684,6 +684,39 @@ class SentMediaStoreTest {
     }
 
     @Test
+    fun `draft attachment pixel size and derived files reach the recorded bundle`() {
+        val file = makeFile("photo.jpg", byteArrayOf(1, 2, 3))
+        val display = makeFile("display.jpg", byteArrayOf(4, 5, 6, 7))
+        val thumbnail = makeFile("thumb.jpg", byteArrayOf(8, 9))
+        val draft = DraftAttachment(
+            key = "photo",
+            name = "photo.jpg",
+            bytes = 3L,
+            kind = "image",
+            mediaType = "image/jpeg",
+            file = file,
+            pixelWidth = 1600,
+            pixelHeight = 900,
+            displayFile = display,
+            thumbnailFile = thumbnail,
+        )
+
+        val source = draft.toSentMediaSource()
+        assertEquals(1600, source.pixelWidth)
+        assertEquals(900, source.pixelHeight)
+        assertEquals(display, source.displayFile)
+        assertEquals(thumbnail, source.thumbnailFile)
+
+        val store = SentMediaStore(root)
+        val bundle = store.record("s", "look", listOf(source), nowMillis = 1L)!!
+        val item = bundle.items.single()
+        assertEquals(1600, item.pixelWidth)
+        assertEquals(900, item.pixelHeight)
+        assertArrayEquals(display.readBytes(), store.displayFile(item, "s")!!.readBytes())
+        assertArrayEquals(thumbnail.readBytes(), store.thumbnailFile(item, "s")!!.readBytes())
+    }
+
+    @Test
     fun `concurrent records keep the index valid`() {
         val store = SentMediaStore(root, maxStorageBytes = 50L * 1024 * 1024)
         val pool = Executors.newFixedThreadPool(4)

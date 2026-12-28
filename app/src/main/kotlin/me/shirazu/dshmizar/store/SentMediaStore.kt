@@ -152,6 +152,10 @@ fun DraftAttachment.toSentMediaSource(): SentMediaSource = SentMediaSource(
     kind = kind,
     mediaType = mediaType,
     isImage = kind == "image",
+    pixelWidth = pixelWidth,
+    pixelHeight = pixelHeight,
+    displayFile = displayFile,
+    thumbnailFile = thumbnailFile,
 )
 
 /**
