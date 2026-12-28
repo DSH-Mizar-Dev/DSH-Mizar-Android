@@ -1,6 +1,12 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.dshmizar.ComposerInputUiState
 import me.shirazu.dshmizar.Phase
+import me.shirazu.dshmizar.UiState
+import me.shirazu.mizar.kit.SessionIndex
+import me.shirazu.mizar.kit.SessionRow
+import me.shirazu.mizar.kit.SessionGrouping
+import me.shirazu.mizar.kit.WorkspaceRow
 
 /**
  * Owns the single task ticket behind a full-screen Agent switch.
@@ -247,4 +253,130 @@ object AgentSwitchPolicy {
      */
     fun recoveredOfflinePhase(hasCachedDirectory: Boolean): Phase? =
         if (hasCachedDirectory) Phase.READY else null
+
+    /**
+     * Whether a route with this decision opens a socket.
+     *
+     * A cached directory, a same-engine surface change and a stored preference are
+     * local decisions: none of them may dial. The two reconnect routes are the only
+     * ones that need a live connection.
+     */
+    fun dialsNetwork(route: Route): Boolean =
+        route == Route.ACCOUNT_RECONNECT || route == Route.STORED_RECONNECT
+
+    /** The cached directory one engine/surface may draw while offline. */
+    data class CachedDirectory(
+        val sessions: List<SessionRow>,
+        val titles: Map<String, String>,
+        val workspacePaths: List<String>,
+        val workspaces: List<WorkspaceRow>,
+        /** Whether this phone actually holds a directory for this target. */
+        val hasDirectory: Boolean,
+    )
+
+    /**
+     * Read one target's cached directory from a stored index.
+     *
+     * A target-specific index (`targetScoped`) was written by a connection scoped
+     * to that exact engine/surface, so its unprefixed legacy rows belong to it. A
+     * host-wide fallback index may contain another engine's rows; those are dropped,
+     * and unprefixed rows are only trusted for DSH (the legacy connection default).
+     * Old-engine rows are never relabelled as the new engine.
+     */
+    fun cachedDirectory(
+        index: SessionIndex?,
+        target: AgentTarget,
+        targetScoped: Boolean,
+    ): CachedDirectory {
+        val normalized = normalized(target)
+        if (index == null) {
+            return CachedDirectory(emptyList(), emptyMap(), emptyList(), emptyList(), hasDirectory = false)
+        }
+        val rows = index.sessions.filter { row ->
+            val named = AgentScoping.namedEngine(row.sessionId)
+            when {
+                named != null -> named == normalized.engine
+                targetScoped -> true
+                else -> normalized.engine == AgentEngine.DSH
+            }
+        }
+        val ids = rows.mapTo(HashSet()) { it.sessionId }
+        val paths = index.workspacePaths.distinct()
+        val workspaces = paths.map { path ->
+            WorkspaceRow(
+                workspaceId = path,
+                path = path,
+                title = SessionGrouping.lastComponent(path),
+            )
+        }
+        return CachedDirectory(
+            sessions = rows,
+            titles = index.titles.filterKeys { it in ids },
+            workspacePaths = paths,
+            workspaces = workspaces,
+            hasDirectory = targetScoped || rows.isNotEmpty(),
+        )
+    }
+
+    /**
+     * Drop every screen fact that belonged to the previous engine or its socket.
+     *
+     * What survives is the pairing, the account, the server choice and the phone's
+     * preferences. The old list, workspace set, open conversation, narrative rows,
+     * live turn, pending interactions and catalogs all belong to the old scope and
+     * must never be drawn under the newly selected engine.
+     */
+    fun clearedForEngineChange(state: UiState, target: AgentTarget): UiState {
+        val normalized = normalized(target)
+        return state.copy(
+            welcome = null,
+            offlineBrowser = false,
+            subagentTitles = emptyMap(),
+            subagentLoading = false,
+            sessions = emptyList(),
+            titles = emptyMap(),
+            workspacePaths = emptySet(),
+            workspaces = emptyList(),
+            groups = emptyList(),
+            selectedSessionId = null,
+            conversation = emptyList(),
+            turns = emptyList(),
+            oldestSeq = null,
+            hasMore = false,
+            exhausted = false,
+            stats = null,
+            pending = null,
+            modelCatalog = null,
+            permissionCatalog = null,
+            modelChoice = emptyMap(),
+            newSessionModel = null,
+            problem = null,
+            reconnecting = false,
+            disconnectReason = null,
+            latencyMillis = null,
+            connectedAtMillis = null,
+            latencyHistory = emptyList(),
+            needsPairing = false,
+            statsError = null,
+            conversationError = null,
+            loadingConversation = false,
+            busy = false,
+            refreshing = false,
+            newestSeq = null,
+            activity = null,
+            activityExpanded = false,
+            activityLoading = false,
+            activityLoadingOlder = false,
+            activityError = null,
+            attachments = emptyList(),
+            attachmentCapabilities = null,
+            attachmentBusy = false,
+            composer = ComposerInputUiState(),
+            liveTurn = null,
+            narrative = null,
+            provenance = null,
+            notices = emptyList(),
+            agentCatalog = state.agentCatalog.copy(current = normalized),
+        )
+    }
 }

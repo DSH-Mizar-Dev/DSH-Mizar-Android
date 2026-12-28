@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Texts for the full-screen Agent switch overlay and its recoverable failures.
+  Kept in this region file so the shared strings.xml stays untouched.
+-->
+<resources>
+    <string name="agent_switch_loading">Switching agent…</string>
+    <string name="agent_switch_progress">Switching to %1$s…</string>
+    <string name="agent_switch_failed_title">Could not switch agent</string>
+    <string name="agent_switch_retry">Try again</string>
+    <string name="agent_switch_back">Back</string>
+    <string name="agent_switch_no_computer">There is no computer to switch.</string>
+    <string name="agent_switch_no_cache">No saved session list is available for this agent yet.</string>
+    <string name="agent_switch_directory_failed">The computer connected, but its session list did not finish loading.</string>
+    <string name="agent_switch_default_error">The selected agent could not be opened. Try again.</string>
+    <string name="agent_switch_account_desktop_missing">The account computer list could not be loaded. Try again.</string>
+    <string name="agent_switch_scope_mismatch">The computer did not confirm %1$s (reported %2$s). Try again.</string>
+</resources>

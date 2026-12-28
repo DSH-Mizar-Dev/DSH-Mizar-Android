@@ -176,7 +176,10 @@ private fun AgentRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = option.available) {
+            // Every destination stays selectable: an agent the host reports offline
+            // can still open its cached directory, and an unavailable one fails
+            // visibly through the switch's recoverable error card instead of a dead row.
+            .clickable {
                 // Put the window away first: the redial that follows takes the list
                 // with it, and a window floating over a screen that is already
                 // changing reads as a tap that did not land.

@@ -364,6 +364,11 @@ fun Sidebar(
             LaunchedEffect(showingAgents) {
                 if (showingAgents) model.refreshLocalAgentStatus()
             }
+            // Starting a switch covers the whole shell; the old picker window must
+            // not linger behind or over the full-screen loading cover.
+            LaunchedEffect(state.agentSwitch) {
+                if (state.agentSwitch != null) showingAgents = false
+            }
             Box(modifier = Modifier.fillMaxWidth()) {
                 if (state.agentCatalog.showsPicker) {
                     AgentCapsule(

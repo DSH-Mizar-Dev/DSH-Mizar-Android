@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +62,7 @@ import me.shirazu.dshmizar.ui.onboarding.OnboardingState
 import me.shirazu.dshmizar.ui.onboarding.OnboardingStep
 import me.shirazu.dshmizar.ui.pairing.FailedScreen
 import me.shirazu.dshmizar.ui.pairing.UnpairedScreen
+import me.shirazu.dshmizar.ui.shell.AgentSwitchLoading
 import me.shirazu.dshmizar.ui.shell.AnnouncementBannerHost
 import me.shirazu.dshmizar.ui.design.RefreshSpinner
 import me.shirazu.dshmizar.ui.design.LocalHapticsEnabled
@@ -116,8 +118,13 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
         signedIn = state.account.session != null,
         selfHosted = state.isSelfHosted,
     )
+    val activeAgentSwitch = state.agentSwitch
     Box(Modifier.fillMaxSize()) {
-    Surface(modifier = Modifier.fillMaxSize()) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (activeAgentSwitch != null) Modifier.clearAndSetSemantics { } else Modifier),
+    ) {
         Column(Modifier.fillMaxSize()) {
             // Above both screens on purpose: a lost connection matters whether the
             // operator is reading a conversation or looking at the list, and it is
@@ -344,6 +351,16 @@ fun RootScreen(model: AppViewModel, incomingUri: String?, onUriHandled: () -> Un
                     model.closeSurveys()
                     model.openAccountScreen()
                 },
+            )
+        }
+        // The Agent switch is the outermost cover in the app: it replaces host,
+        // socket and visible session set, so it sits above every sheet and banner.
+        activeAgentSwitch?.let { switching ->
+            AgentSwitchLoading(
+                state = switching,
+                onRetry = model::retryAgentSwitch,
+                onDismiss = model::dismissAgentSwitchError,
+                modifier = Modifier.zIndex(20f),
             )
         }
     }

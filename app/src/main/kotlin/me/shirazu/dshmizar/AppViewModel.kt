@@ -8,17 +8,21 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -117,6 +121,8 @@ import me.shirazu.dshmizar.domain.AgentCatalog
 import me.shirazu.dshmizar.domain.AgentEngine
 import me.shirazu.dshmizar.domain.AgentScoping
 import me.shirazu.dshmizar.domain.AgentSurface
+import me.shirazu.dshmizar.domain.AgentSwitchCoordinator
+import me.shirazu.dshmizar.domain.AgentSwitchPolicy
 import me.shirazu.dshmizar.domain.AgentTarget
 import me.shirazu.dshmizar.domain.HostAgent
 import me.shirazu.dshmizar.domain.LiveTurnView
@@ -161,8 +167,12 @@ import me.shirazu.mizar.kit.PendingInteractions
 import me.shirazu.mizar.kit.PermissionCatalog
 import me.shirazu.mizar.kit.QuestionAnswer
 import me.shirazu.mizar.kit.SessionActivityResult
+import me.shirazu.mizar.kit.SessionIndex
 import me.shirazu.mizar.kit.SessionIndexStore
 import me.shirazu.mizar.kit.SessionListResult
+import me.shirazu.mizar.kit.WIRE_JSON
+import me.shirazu.mizar.kit.stringValue
+import me.shirazu.mizar.kit.account.AccountDesktop
 import kotlinx.serialization.json.contentOrNull
 import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionRow
@@ -307,6 +317,13 @@ data class FilePreviewUiState(
 
 /** A registration whose code has been asked for and not yet typed. */
 data class PendingRegistration(val username: String, val email: String, val password: String)
+
+/** The full-screen Agent switch, while it runs or after it failed and recovered. */
+data class AgentSwitchUiState(
+    val target: AgentTarget,
+    val running: Boolean = true,
+    val error: String? = null,
+)
 
 /** Progress and recoverable failure for a host-confirmed cache rebuild. */
 data class CacheRebuildUiState(
@@ -458,6 +475,8 @@ data class UiState(
     val usageUpdatedAtMillis: Long? = null,
     /** The agents this computer serves, and which one this phone is scoped to. */
     val agentCatalog: AgentCatalog = AgentCatalog(),
+    /** The full-screen Agent switch covering the shell, or null when none is running. */
+    val agentSwitch: AgentSwitchUiState? = null,
     /** The on-device agent's status, once the picker or settings asked for it. */
     val localAgentStatus: me.shirazu.dshmizar.localagent.LocalAgentStatus? = null,
     /** The screen is talking to the phone's own kernel, not to a computer. */
@@ -627,8 +646,60 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Host rows before stash-only inferred rows are merged into the sidebar. */
     private var hostSessionRows: List<SessionRow> = emptyList()
+    /** Rows for the current engine before the surface filter, for same-socket refiltering. */
+    private var engineSessionRows: List<SessionRow> = emptyList()
+    /** `source` per session id from the live `session.list`, used for GUI/CLI filtering. */
+    private var sessionSources: Map<String, String> = emptyMap()
+    /** Whether the current live engine scope has its directory loaded. */
+    private var directoryReady: Boolean = false
+    /** Whether the directory on screen came from a cached offline switch. */
+    private var browsingOfflineAgent: Boolean = false
+    /** The engine of the last successful online connection, for the account return rule. */
+    private var lastOnlineEngine: AgentEngine? = null
     /** The host whose disk-backed rows are currently allowed on screen. */
     private var hostCacheScope: String? = null
+
+    /** One full-screen Agent switch: only one may be in flight at a time. */
+    private val agentSwitches = AgentSwitchCoordinator()
+    private var agentSwitchJob: Job? = null
+    private var agentSwitchOrigin: AgentSwitchOrigin? = null
+    private var agentSwitchForceReload: Boolean = false
+
+    /** Everything a failed switch has to put back, captured before it starts. */
+    private data class AgentSwitchOrigin(
+        val host: PairedHost,
+        val hosts: List<PairedHost>,
+        val welcome: ServerFrame.Welcome?,
+        val catalog: AgentCatalog,
+        val target: AgentTarget,
+        val phase: Phase,
+        val offlineBrowser: Boolean,
+        val problem: String?,
+        val wasConnected: Boolean,
+        val originSocket: MizarConnection?,
+        val sessions: List<SessionRow>,
+        val titles: Map<String, String>,
+        val workspacePaths: Set<String>,
+        val workspaces: List<WorkspaceRow>,
+        val selectedSessionId: String?,
+        val conversation: List<ConversationItem>,
+        val turns: List<ConversationTurn>,
+        val oldestSeq: Long?,
+        val hasMore: Boolean,
+        val exhausted: Boolean,
+        val stats: SessionStatsFrame?,
+        val narrative: NarrativeState?,
+        val provenance: DelegationProvenance?,
+        val notices: List<ConversationNoticeLine>,
+        val liveTurn: LiveTurnView?,
+        val newestSeq: Long?,
+        val engineRows: List<SessionRow>,
+        val hostRows: List<SessionRow>,
+        val sources: Map<String, String>,
+        val directoryReady: Boolean,
+        val browsingOffline: Boolean,
+        val lastOnlineEngine: AgentEngine?,
+    )
 
     /** The settings switches; see [PreferencesCoordinator]. */
     private val preferences = PreferencesCoordinator(store, activity)
@@ -931,6 +1002,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * remain encrypted on disk while self-hosted mode runs without them.
      */
     private suspend fun applyServerSelection(selection: ServerSelection) {
+        abortAgentSwitch()
         if (_state.value.localAgentActive) leaveLocalAgent()
         invalidateConnectionScope(unregisterPush = true, cancelVisibleScope = true)
         liveTurn.hide()
@@ -1106,11 +1178,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * point is the ordinary connection path. The token is a bearer credential, so it
      * only travels over the account's TLS connection and is stored like a pairing's.
      */
-    fun openAccountDesktop(desktop: me.shirazu.mizar.kit.account.AccountDesktop) {
+    fun openAccountDesktop(
+        desktop: me.shirazu.mizar.kit.account.AccountDesktop,
+        engine: AgentEngine? = null,
+    ) {
         if (isSelfHosted) return
         val session = _state.value.account.session ?: return
         val selection = _state.value.serverSelection
         if (_state.value.account.desktopsLoading) return
+        val engineWire = engine?.wireName ?: activity.agentEngine()
         viewModelScope.launch {
             val generation = invalidateConnectionScope(unregisterPush = true)
             _state.update {
@@ -1123,7 +1199,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val connection = accountClient.connectToDesktop(
                     token = session.token,
                     deviceId = desktop.deviceId,
-                    engine = activity.agentEngine(),
+                    engine = engineWire,
                 )
                 val currentSession = _state.value.account.session
                 if (ownership.currentEpoch != generation ||
@@ -1163,7 +1239,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         phase = Phase.CONNECTING,
                     )
                 }
-                connect(pending)
+                connect(pending, engine = AgentEngine.fromWire(engineWire))
             } catch (error: Throwable) {
                 val currentSession = _state.value.account.session
                 if (ownership.currentEpoch != generation ||
@@ -1221,6 +1297,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 AndroidPushNotifications.cancelScope(getApplication(), host.pushIdentity())
                 credentials.remove(host.storageKey)
                 indexStore.remove(host.storageKey)
+                AgentTarget.all.forEach { indexStore.remove(agentDirectoryKey(host.storageKey, it)) }
                 stash.remove(host.storageKey)
                 conversationCache.removeHost(host.storageKey)
                 hostTools.forgetHost(host.storageKey)
@@ -1698,12 +1775,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value.account.phase != AccountPhase.IDLE &&
             _state.value.account.phase != AccountPhase.LOADING
 
-    /** Redial after a socket-level setting changes, such as the selected agent. */
-    private fun reconnectForIdentity() {
-        val host = _state.value.host ?: return
-        viewModelScope.launch { connect(host) }
-    }
-
     /**
      * What a changed account session means for the connection.
      *
@@ -1713,6 +1784,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * exists to prevent. The host pairing is kept; signing back in redials it.
      */
     private fun onAccountIdentityChanged() {
+        abortAgentSwitch()
         val session = _state.value.account.session
         if (session != null) {
             viewModelScope.launch {
@@ -1967,17 +2039,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         accountId = _state.value.account.session?.profile?.id,
     ).size == 1
 
-    private suspend fun connect(host: PairedHost, preferred: PairingRoute? = null, warm: Boolean = false) {
+    private suspend fun connect(
+        host: PairedHost,
+        preferred: PairingRoute? = null,
+        warm: Boolean = false,
+        engine: AgentEngine? = null,
+        surface: AgentSurface? = null,
+        awaitDirectory: Boolean = false,
+        restoreIndex: Boolean = true,
+    ): Boolean {
         // A dial is for a computer. While the phone's own kernel is the host, a
         // reconnect that was already in flight must not take the screen back to the
         // computer the operator left; leaving local mode goes through
         // leaveLocalAgent(), which clears the flag before calling this.
-        if (_state.value.localAgentActive) return
+        if (_state.value.localAgentActive) return false
         // The account is a hard gate. Nothing may dial the relay as an anonymous
         // client, so every dial path (launch, reconnect, LAN switch, identity change)
         // asks this one question. The account store's own load decides; a phone whose
         // session is still being read is not "signed out", it is "not decided yet".
-        if (!isSelfHosted && (!sessionDecided() || _state.value.account.session == null)) return
+        if (!isSelfHosted && (!sessionDecided() || _state.value.account.session == null)) return false
         val generation = invalidateConnectionScope(
             unregisterPush = false,
             cancelReconnect = false,
@@ -1992,6 +2072,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (hostCacheScope != host.storageKey) {
             hostCacheScope = host.storageKey
             hostSessionRows = emptyList()
+            engineSessionRows = emptyList()
+            sessionSources = emptyMap()
+            directoryReady = false
             _state.update {
                 it.copy(
                     sessions = emptyList(),
@@ -2007,8 +2090,46 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         // The stored list first: a phone with no network still shows what it knows.
-        index.restore(host.storageKey)
-        hostSessionRows = _state.value.sessions
+        // An engine change deliberately skips this: the old index was the previous
+        // engine's directory and must not flash under the new scope. Prefer the
+        // selected target's cached directory; a host-wide legacy index is only
+        // trusted for DSH and is filtered so another engine's rows never leak.
+        if (restoreIndex) {
+            val target = effectiveTarget()
+            val directory = loadCachedAgentDirectory(host, target)
+            if (directory != null) {
+                index.apply(
+                    SessionIndex(
+                        hostId = host.hostId,
+                        storageKey = host.storageKey,
+                        sessions = directory.sessions,
+                        titles = directory.titles,
+                        workspacePaths = directory.workspacePaths,
+                    ),
+                )
+                if (engineSessionRows.isEmpty()) {
+                    engineSessionRows = directory.sessions
+                    sessionSources = emptyMap()
+                }
+                hostSessionRows = _state.value.sessions
+            } else if (target.engine == AgentEngine.DSH) {
+                index.restore(host.storageKey)
+                val filtered = AgentScoping.sessions(_state.value.sessions, AgentEngine.DSH)
+                if (filtered.size != _state.value.sessions.size) {
+                    _state.update { it.copy(sessions = filtered) }
+                    index.regroup()
+                }
+                if (engineSessionRows.isEmpty()) {
+                    engineSessionRows = filtered
+                    sessionSources = emptyMap()
+                }
+                hostSessionRows = filtered
+            } else {
+                hostSessionRows = _state.value.sessions
+            }
+        }
+        val helloEngine = engine ?: currentEngineChoice()
+        val expectedSurface = surface ?: currentSurfaceChoice()
         // The route that just answered goes first; the other stays behind it.
         val endpoints = when (preferred) {
             is PairingRoute.Relay -> host.endpoints.sortedBy { it !is MizarConnection.Endpoint.Relay }
@@ -2018,7 +2139,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Every route is dialled at once, the first to answer wins and the rest are
         // cancelled; which failure to report when none answers is decided by weight,
         // not by who failed last. All of that lives in RouteRace.
-        when (val outcome = routes.race(endpoints) { endpoint -> dial(host, endpoint) }) {
+        return when (val outcome = routes.race(endpoints) { endpoint -> dial(host, endpoint, helloEngine) }) {
             is RouteOutcome.Won ->
                 adoptConnection(
                     host = host,
@@ -2027,6 +2148,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     welcome = outcome.value.second,
                     warm = warm,
                     generation = generation,
+                    expectedEngine = helloEngine,
+                    surfaceOverride = expectedSurface,
+                    awaitDirectory = awaitDirectory,
                 )
 
             is RouteOutcome.Lost -> {
@@ -2048,6 +2172,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 publishLinkFailure()
+                false
             }
         }
     }
@@ -2098,6 +2223,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun dial(
         host: PairedHost,
         endpoint: MizarConnection.Endpoint,
+        engine: AgentEngine?,
     ): Pair<MizarConnection, ServerFrame.Welcome> {
         val identityHeaders = if (isSelfHosted) {
             emptyMap()
@@ -2117,7 +2243,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 identityHeaders,
                 // The agent scope travels in the hello frame: a socket cannot change
                 // which agent it is bound to after the handshake.
-                engine = activity.agentEngine(),
+                engine = engine?.wireName,
                 locale = me.shirazu.mizar.kit.MizarClientLocale.wireCode(
                     java.util.Locale.getDefault().toLanguageTag(),
                 ),
@@ -2151,7 +2277,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         warm: Boolean,
         generation: Int,
         requireScope: Boolean = true,
-    ) {
+        expectedEngine: AgentEngine? = null,
+        surfaceOverride: AgentSurface? = null,
+        awaitDirectory: Boolean = false,
+    ): Boolean {
         if (!ownership.isCurrent(generation) ||
             (requireScope && (
                 !hostBelongsCurrentScope(host) ||
@@ -2159,13 +2288,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 ))
         ) {
             candidate.disconnect()
-            return
+            return false
         }
         val boundHost = if (host.accountDesktopId != null) {
             if (welcome.hostId.isBlank() || welcome.deviceId.isNullOrBlank()) {
                 candidate.disconnect()
                 note("account desktop refused: welcome did not identify a host and device")
-                return
+                return false
             }
             host.copy(hostId = welcome.hostId, deviceId = welcome.deviceId)
         } else {
@@ -2173,7 +2302,54 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (requireScope && !hostBelongsCurrentScope(boundHost)) {
             candidate.disconnect()
-            return
+            return false
+        }
+        val expected = if (requireScope) expectedEngine ?: currentEngineChoice() else null
+        // `host.info` is the authority for the engine catalog and the reported scope.
+        // Read it before the connection becomes live: a host that names another agent
+        // than the one selected is a wrong-scope connection and must not be adopted.
+        val info: HostInfo? = if (requireScope) {
+            try {
+                candidate.call<HostInfo>("host.info", timeoutMillis = SCOPE_INFO_TIMEOUT_MILLIS)
+            } catch (cancelled: CancellationException) {
+                candidate.disconnect()
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
+        if (requireScope && expected != null) {
+            val welcomeReported = welcome.engine
+            val welcomeCheck = welcomeReported?.let { AgentSwitchPolicy.confirmation(expected, it) }
+            val infoReported = info?.engine
+            val infoCheck = info?.let { AgentSwitchPolicy.confirmation(expected, it.engine) }
+            val rejected = (welcomeCheck != null && !AgentSwitchPolicy.accepts(welcomeCheck)) ||
+                (infoCheck != null && !AgentSwitchPolicy.accepts(infoCheck))
+            if (rejected) {
+                candidate.disconnect()
+                val reported = infoReported ?: welcomeReported
+                val message = scopeMismatchText(expected, reported)
+                note("scope rejected: expected ${expected.wireName}, got ${reported ?: "none"}")
+                ownership.recordFailure(IllegalStateException(message), endpoint)
+                _state.update {
+                    it.copy(
+                        phase = Phase.FAILED,
+                        problem = message,
+                        needsPairing = false,
+                        pairingStage = null,
+                        reconnecting = false,
+                    )
+                }
+                return false
+            }
+        }
+        val previousServed = _state.value.agentCatalog.served
+        val (catalog, actualEngine) = if (requireScope) {
+            buildAgentCatalog(info, welcome, expected, surfaceOverride, previousServed)
+        } else {
+            _state.value.agentCatalog to null
         }
         val hosts = if (requireScope) {
             credentials.save(boundHost)
@@ -2189,9 +2365,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The order is the point: the socket is live before anything reads it, the screen
         // is told before the index is read, and push is last because it is the only step
         // that waits on the account.
-        if (!becomeLive(boundHost, endpoint, candidate, welcome, plan, generation, requireScope)) {
+        if (!becomeLive(boundHost, endpoint, candidate, welcome, plan, generation, requireScope, catalog)) {
             candidate.disconnect()
-            return
+            return false
+        }
+        if (requireScope) {
+            val scopedEngine = actualEngine ?: expected
+            if (scopedEngine != null) {
+                activity.setAgentEngine(scopedEngine)
+                val stored = AgentSwitchPolicy.storedSurface(
+                    scopedEngine,
+                    AgentSwitchPolicy.normalized(
+                        AgentTarget.forConnection(scopedEngine, surfaceOverride ?: currentSurfaceChoice()),
+                    ).surface,
+                )
+                activity.setAgentSurface(stored)
+            }
+            browsingOfflineAgent = false
+            if (actualEngine != null) lastOnlineEngine = actualEngine
+            directoryReady = false
         }
         _state.update { it.copy(hosts = hosts.sortedBy(PairedHost::pairedAtMillis)) }
         if (requireScope) {
@@ -2207,16 +2399,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         startStateChannel(candidate)
         watchConnection(candidate, boundHost)
         note("connected to $endpoint")
-        // What this computer serves, and the usage history the home page charts. Both
-        // are best effort: an older host answers NOT_IMPLEMENTED and the screens hide
-        // the sections rather than drawing zeroes.
-        viewModelScope.launch { loadAgentCatalog(candidate) }
+        // Usage history is best effort: an older host answers NOT_IMPLEMENTED and the
+        // section hides rather than drawing zeroes. The agent catalog already arrived
+        // with the scope check above.
         viewModelScope.launch { loadUsageOverview(force = true) }
         // The host can be reconfigured while the phone is away, and a fresh socket is the
         // one moment it is worth asking again: a cached catalog would offer a model the
         // computer no longer has.
         loadCatalogs(force = true)
-        if (plan.warmsTheIndex) warmTheIndex() else refreshSessions()
+        val directoryLoaded = when {
+            plan.warmsTheIndex -> warmTheIndex()
+            awaitDirectory -> {
+                val loaded = refreshSessionsNow()
+                if (loaded) lastRefreshAt = System.currentTimeMillis()
+                loaded
+            }
+            else -> {
+                refreshSessions()
+                true
+            }
+        }
         if (!isSelfHosted) registerPush(candidate)
         // A relay socket is the fallback, not the goal: when the operator asked for
         // LAN-first, look for the computer's own addresses now that a socket exists to
@@ -2228,6 +2430,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (!isSelfHosted && plan.syncsRelayTier) {
             viewModelScope.launch { syncRelayTier(candidate) }
         }
+        return if (awaitDirectory) directoryLoaded else true
     }
 
     /** Make the new socket the live one, and put the screen where the plan says. */
@@ -2239,6 +2442,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         plan: AdoptionPlan,
         generation: Int,
         requireScope: Boolean,
+        catalog: AgentCatalog,
     ): Boolean {
         if (!ownership.isCurrent(generation) ||
             (requireScope && (
@@ -2262,6 +2466,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 isLocalNetwork = endpoint is MizarConnection.Endpoint.Direct,
                 connectedAtMillis = System.currentTimeMillis(),
                 latencyHistory = emptyList(),
+                agentCatalog = catalog,
             )
         }
         if (_state.value.localAgentActive) hostTools.onDisconnected() else hostTools.onConnected()
@@ -2274,9 +2479,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * `finally`: a host that goes away mid-warm must still land on the shell. Staying on
      * "reading sessions" for ever is the one failure mode of a progress screen.
      */
-    private suspend fun warmTheIndex() {
+    private suspend fun warmTheIndex(): Boolean {
+        var loaded = false
         try {
-            refreshSessionsNow()
+            loaded = refreshSessionsNow()
             index.warmTitles()
         } finally {
             _state.update {
@@ -2288,6 +2494,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        return loaded
     }
 
     /**
@@ -2562,6 +2769,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * one machine's conversations under another machine's name.
      */
     fun openHost(hostId: String) {
+        abortAgentSwitch()
         invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
             val host = credentials.loadAll().firstOrNull { it.storageKey == hostId } ?: return@launch
@@ -2608,6 +2816,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * that is not yet a client of anything.
      */
     fun startPairing() {
+        abortAgentSwitch()
         invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
             clearAttachments()
@@ -2624,6 +2833,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val target = credentials.loadAll().firstOrNull { it.storageKey == hostId }
             val wasOpen = _state.value.host?.storageKey == hostId
+            if (wasOpen) abortAgentSwitch()
             if (wasOpen) {
                 invalidateConnectionScope(unregisterPush = true)
             } else if (target != null) {
@@ -2631,6 +2841,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             credentials.remove(hostId)
             indexStore.remove(hostId)
+            AgentTarget.all.forEach { indexStore.remove(agentDirectoryKey(hostId, it)) }
             stash.remove(hostId)
             hostTools.forgetHost(hostId)
             val hosts = loadScopedHosts()
@@ -2671,13 +2882,91 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun refreshSessionsNow() {
-        val socket = ownership.current ?: return
-        val list = try {
-            socket.call<SessionListResult>("session.list")
+    /** Read `session.list` while keeping each row's wire `source` for surface filtering. */
+    private suspend fun fetchSessionDirectory(socket: MizarConnection): Pair<SessionListResult, Map<String, String>> {
+        val raw = socket.request("session.list")
+            ?: throw me.shirazu.mizar.kit.MizarError("EMPTY_RESULT", "session.list answered without a result")
+        val list = WIRE_JSON.decodeFromJsonElement(SessionListResult.serializer(), raw)
+        val sources = HashMap<String, String>()
+        val items = (raw as? JsonObject)?.get("items") as? JsonArray
+        if (items != null) {
+            for (element in items) {
+                val obj = element as? JsonObject ?: continue
+                val id = obj["sessionId"]?.stringValue() ?: continue
+                val source = obj["source"]?.stringValue() ?: continue
+                if (source.isNotBlank()) sources[id] = source
+            }
+        }
+        return list to sources
+    }
+
+    /**
+     * Mock fixtures and older desktop snapshots use `<engine>-gui` / `<engine>-cli`
+     * while the desktop protocol names GUI transcripts `<engine>_desktop` and omits
+     * CLI's source. Normalise the documented legacy spellings before applying the
+     * shared surface rule.
+     */
+    private fun normalizeWireSource(engine: AgentEngine, source: String?): String? = when (source) {
+        "${engine.wireName}-gui" -> "${engine.wireName}_desktop"
+        "${engine.wireName}-cli" -> null
+        else -> source
+    }
+
+    private fun filterSessionsForScope(
+        rows: List<SessionRow>,
+        engine: AgentEngine?,
+        surface: AgentSurface?,
+        sources: Map<String, String>,
+    ): List<SessionRow> {
+        val engineScoped = if (engine == null) rows else AgentScoping.sessions(rows, engine)
+        if (engine == null) return engineScoped
+        val normalizedSurface = AgentSwitchPolicy.normalized(
+            AgentTarget.forConnection(engine, surface),
+        ).surface
+        return engineScoped.filter { row ->
+            AgentSwitchPolicy.surfaceMatches(
+                engine,
+                normalizedSurface,
+                normalizeWireSource(engine, sources[row.sessionId]),
+            )
+        }
+    }
+
+    private fun agentDirectoryKey(storageKey: String, target: AgentTarget): String =
+        "$storageKey.agent.${AgentSwitchPolicy.normalized(target).id}"
+
+    private suspend fun persistEngineDirectory(
+        host: PairedHost,
+        target: AgentTarget,
+        sessions: List<SessionRow>,
+        titles: Map<String, String>,
+        workspacePaths: List<String>,
+    ) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        val ids = sessions.mapTo(HashSet()) { it.sessionId }
+        runCatching {
+            indexStore.save(
+                SessionIndex(
+                    hostId = host.hostId,
+                    storageKey = agentDirectoryKey(host.storageKey, normalized),
+                    sessions = sessions,
+                    titles = titles.filterKeys { it in ids },
+                    workspacePaths = workspacePaths.distinct(),
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+            )
+        }.onFailure { note("agent directory cache write failed: ${it.message}") }
+    }
+
+    private suspend fun refreshSessionsNow(): Boolean {
+        val socket = ownership.current ?: return false
+        val (list, sources) = try {
+            fetchSessionDirectory(socket)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Throwable) {
             _state.update { it.copy(problem = messageOf(error, addressOf())) }
-            return
+            return false
         }
 
         // Best effort, and an empty answer is treated as no answer: a host that
@@ -2691,9 +2980,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // the host's list may describe all of them, but this screen may only draw
         // the ones the open scope owns. A row naming no engine is kept -- an older
         // host, or a single-agent one, has no markers to filter on.
-        val engine = _state.value.agentCatalog.current?.engine
-        val scoped = AgentScoping.sessions(list.items, engine)
+        val target = effectiveTarget()
+        val engine = target.engine
+        val engineScoped = AgentScoping.sessions(list.items, engine)
+        val surface = AgentSwitchPolicy.normalized(
+            AgentTarget.forConnection(engine, target.surface),
+        ).surface
+        val scoped = engineScoped.filter { row ->
+            AgentSwitchPolicy.surfaceMatches(
+                engine,
+                surface,
+                normalizeWireSource(engine, sources[row.sessionId]),
+            )
+        }
         val scopedWorkspaces = workspaces?.let { rows -> AgentScoping.workspaces(rows, engine) }
+        engineSessionRows = engineScoped
+        sessionSources = sources
         hostSessionRows = scoped
         val stashState = _state.value.host
             ?.let { host ->
@@ -2710,8 +3012,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 problem = null,
             )
         }
+        directoryReady = true
         index.regroup()
         index.persist()
+        val host = _state.value.host
+        if (host != null) {
+            val current = _state.value
+            persistEngineDirectory(
+                host = host,
+                target = target,
+                sessions = scoped,
+                titles = current.titles,
+                workspacePaths = current.workspacePaths.toList(),
+            )
+        }
         // The host's list is the authority on whether the selected turn is still
         // running. If the open conversation still thinks it is, that copy is stale --
         // a host that does not broadcast `turn.settled` (an older plugin) would
@@ -2731,6 +3045,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // control of where they are.
         index.restoreLastSession()
         prefetchRecentConversations(socket, scoped)
+        return true
     }
 
     /**
@@ -2867,7 +3182,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Confirmation precedes every destructive step. If this read
                 // fails, no old host row, transcript or stash row is touched.
-                val list = runCatching { socket.call<SessionListResult>("session.list") }.getOrElse {
+                val (list, sources) = runCatching { fetchSessionDirectory(socket) }.getOrElse {
                     _state.update { current ->
                         current.copy(
                             cacheRebuild = current.cacheRebuild.copy(
@@ -2879,8 +3194,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     onDone(_state.value.sessions.size, false)
                     return@launch
                 }
-                val engine = _state.value.agentCatalog.current?.engine
-                val confirmed = AgentScoping.sessions(list.items, engine)
+                val target = effectiveTarget()
+                val engine = target.engine
+                val confirmed = filterSessionsForScope(list.items, engine, target.surface, sources)
+                engineSessionRows = AgentScoping.sessions(list.items, engine)
+                sessionSources = sources
                 hostSessionRows = confirmed
                 val workspaces = runCatching {
                     socket.call<WorkspaceListResult>("workspace.list").items
@@ -3351,36 +3669,872 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ── agent switching ─────────────────────────────────────────────────────
+    //
+    // A connection is scoped to one engine/surface for its whole life. Choosing
+    // another destination goes through one single-flight ticket and the pure
+    // AgentSwitchPolicy decisions: same-engine surface changes refilter without a
+    // redial, account desktops mint a fresh engine-scoped token, stored pairings
+    // redial, an offline target opens its cached directory, and a failure restores
+    // the original scope before at most one reconnect of the original connection.
+
+    private class AgentSwitchFailure(message: String) : Exception(message)
+    private class AgentSwitchSuperseded : Exception()
+
+    private fun currentEngineChoice(): AgentEngine? = AgentEngine.fromWire(activity.agentEngine())
+
+    private fun currentSurfaceChoice(): AgentSurface? = AgentSurface.fromWire(activity.agentSurface())
+
+    private fun effectiveTarget(): AgentTarget {
+        val catalog = _state.value.agentCatalog
+        val target = catalog.current
+            ?: AgentTarget.forConnection(currentEngineChoice(), currentSurfaceChoice())
+        return AgentSwitchPolicy.normalized(target)
+    }
+
+    private fun string(id: Int, vararg args: Any): String =
+        getApplication<Application>().getString(id, *args)
+
+    private fun scopeMismatchText(expected: AgentEngine, reported: String?): String {
+        val name = AgentEngine.fromWire(reported)?.productName
+            ?: reported?.takeIf { it.isNotBlank() }
+            ?: "?"
+        return string(R.string.agent_switch_scope_mismatch, expected.productName, name)
+    }
+
     /**
-     * Read what this computer serves and which agent this phone is scoped to.
+     * Build the picker model from `host.info` plus the welcome engine.
      *
-     * `host.info` is the authority: it names every engine the computer hosts, which
-     * are connected, and which one this connection belongs to. A host that predates
-     * the field simply has no picker.
+     * A reported scope that differs from the selected engine is rejected before
+     * this runs; an older host that omits the field keeps the compatibility path,
+     * where the connection tag (the selected engine sent in hello) proves scope.
      */
-    private suspend fun loadAgentCatalog(socket: MizarConnection) {
-        val info = runCatching { socket.call<HostInfo>("host.info") }.getOrNull() ?: return
-        val served = info.engines.orEmpty().mapNotNull { engine ->
-            val parsed = AgentEngine.fromWire(engine.id) ?: return@mapNotNull null
-            HostAgent(
-                engine = parsed,
-                label = engine.label.ifEmpty { null },
-                connected = engine.connected,
-                detail = engine.detail,
+    private fun buildAgentCatalog(
+        info: HostInfo?,
+        welcome: ServerFrame.Welcome?,
+        expected: AgentEngine?,
+        surfaceOverride: AgentSurface?,
+        previousServed: List<HostAgent>,
+    ): Pair<AgentCatalog, AgentEngine?> {
+        val served = if (info != null) {
+            AgentCatalog.parseHostEngines(info.engines.orEmpty())
+        } else {
+            previousServed
+        }
+        val reported = info?.engine ?: welcome?.engine
+        val parsedReported = AgentEngine.fromWire(reported)
+        // An older single-agent host omits the scope; the default is the first
+        // engine the computer serves, falling back to DSH, never "all engines".
+        val actual = parsedReported ?: expected ?: served.firstOrNull()?.engine
+        val surface = surfaceOverride ?: currentSurfaceChoice()
+        val engineWire = parsedReported?.wireName ?: expected?.wireName ?: served.firstOrNull()?.engine?.wireName
+        val catalog = AgentCatalog.from(served, engineWire, surface?.wireName)
+        val current = catalog.current ?: actual?.let { AgentTarget.forConnection(it, surface) }
+        val normalizedCatalog = if (current != null) {
+            catalog.copy(current = AgentSwitchPolicy.normalized(current))
+        } else {
+            catalog
+        }
+        return normalizedCatalog to actual
+    }
+
+    private fun storeAgentChoice(target: AgentTarget) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        activity.setAgentEngine(normalized.engine)
+        activity.setAgentSurface(AgentSwitchPolicy.storedSurface(normalized.engine, normalized.surface))
+        _state.update { it.copy(agentCatalog = it.agentCatalog.copy(current = normalized)) }
+    }
+
+    private fun resetEngineScopedRuntime() {
+        streamJob?.cancel()
+        streamJob = null
+        streamSession = null
+        lastStreamFrameAtMillis = null
+        stream.beginTurn(null)
+        liveTurn.hide()
+        activityPanel.cancel()
+        narratives.reset()
+        clearAttachments()
+        quietRefreshJob?.cancel()
+        quietRefreshJob = null
+        catalogRefreshJob?.cancel()
+        catalogRefreshJob = null
+        prefetchJob?.cancel()
+        prefetchJob = null
+        hostTools.onDisconnected()
+        composerInput.open(null)
+    }
+
+    private fun abortAgentSwitch() {
+        val active = agentSwitches.active
+        agentSwitchJob?.cancel()
+        agentSwitchJob = null
+        if (active != null) agentSwitches.finish(active)
+        agentSwitchOrigin = null
+        agentSwitchForceReload = false
+        if (_state.value.agentSwitch != null) {
+            _state.update { it.copy(agentSwitch = null) }
+        }
+    }
+
+    private fun captureAgentSwitchOrigin(host: PairedHost, target: AgentTarget): AgentSwitchOrigin {
+        val current = _state.value
+        return AgentSwitchOrigin(
+            host = host,
+            hosts = current.hosts,
+            welcome = current.welcome,
+            catalog = current.agentCatalog,
+            target = AgentSwitchPolicy.normalized(target),
+            phase = current.phase,
+            offlineBrowser = current.offlineBrowser,
+            problem = current.problem,
+            wasConnected = ownership.current != null,
+            originSocket = ownership.current,
+            sessions = current.sessions,
+            titles = current.titles,
+            workspacePaths = current.workspacePaths,
+            workspaces = current.workspaces,
+            selectedSessionId = current.selectedSessionId,
+            conversation = current.conversation,
+            turns = current.turns,
+            oldestSeq = current.oldestSeq,
+            hasMore = current.hasMore,
+            exhausted = current.exhausted,
+            stats = current.stats,
+            narrative = current.narrative,
+            provenance = current.provenance,
+            notices = current.notices,
+            liveTurn = current.liveTurn,
+            newestSeq = current.newestSeq,
+            engineRows = engineSessionRows,
+            hostRows = hostSessionRows,
+            sources = sessionSources,
+            directoryReady = directoryReady,
+            browsingOffline = browsingOfflineAgent,
+            lastOnlineEngine = lastOnlineEngine,
+        )
+    }
+
+    private fun restoreAgentSwitchOrigin(origin: AgentSwitchOrigin, phase: Phase) {
+        hostCacheScope = origin.host.storageKey
+        engineSessionRows = origin.engineRows
+        hostSessionRows = origin.hostRows
+        sessionSources = origin.sources
+        directoryReady = origin.directoryReady
+        browsingOfflineAgent = origin.browsingOffline
+        lastOnlineEngine = origin.lastOnlineEngine
+        _state.update { current ->
+            current.copy(
+                host = origin.host,
+                hosts = origin.hosts,
+                welcome = origin.welcome,
+                phase = phase,
+                offlineBrowser = origin.offlineBrowser,
+                problem = origin.problem,
+                sessions = origin.sessions,
+                titles = origin.titles,
+                workspacePaths = origin.workspacePaths,
+                workspaces = origin.workspaces,
+                groups = emptyList(),
+                selectedSessionId = origin.selectedSessionId,
+                conversation = origin.conversation,
+                turns = origin.turns,
+                oldestSeq = origin.oldestSeq,
+                hasMore = origin.hasMore,
+                exhausted = origin.exhausted,
+                stats = origin.stats,
+                narrative = origin.narrative,
+                provenance = origin.provenance,
+                notices = origin.notices,
+                liveTurn = origin.liveTurn,
+                newestSeq = origin.newestSeq,
+                pending = null,
+                modelCatalog = null,
+                permissionCatalog = null,
+                modelChoice = emptyMap(),
+                newSessionModel = null,
+                agentCatalog = origin.catalog,
+                pairingStage = null,
+                reconnecting = false,
+                disconnectReason = null,
+                needsPairing = false,
+                statsError = null,
+                conversationError = null,
+                loadingConversation = false,
+                busy = false,
+                refreshing = false,
+                activity = null,
+                activityExpanded = false,
+                activityLoading = false,
+                activityLoadingOlder = false,
+                activityError = null,
+                attachments = emptyList(),
+                attachmentCapabilities = null,
+                attachmentBusy = false,
+                account = current.account.copy(desktopsLoading = false, desktopsError = null),
             )
         }
-        val catalog = AgentCatalog.from(served, info.engine, activity.agentSurface())
-        _state.update { it.copy(agentCatalog = catalog) }
+        index.regroup()
+        composerInput.open(composerScope())
+    }
+
+    private suspend fun applyCachedDirectory(
+        host: PairedHost,
+        target: AgentTarget,
+        directory: AgentSwitchPolicy.CachedDirectory,
+        phase: Phase,
+        offlineBrowser: Boolean,
+    ) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        hostCacheScope = host.storageKey
+        engineSessionRows = directory.sessions
+        hostSessionRows = directory.sessions
+        sessionSources = emptyMap()
+        directoryReady = true
+        _state.update { current ->
+            AgentSwitchPolicy.clearedForEngineChange(current, normalized).copy(
+                host = host,
+                phase = phase,
+                offlineBrowser = offlineBrowser,
+                sessions = directory.sessions,
+                titles = directory.titles,
+                workspacePaths = directory.workspacePaths.toSet(),
+                workspaces = directory.workspaces,
+                problem = null,
+                agentCatalog = current.agentCatalog.copy(current = normalized),
+            )
+        }
+        index.regroup()
+        composerInput.open(null)
+    }
+
+    /** The cached directory for one exact engine/surface, or null when none exists. */
+    private suspend fun loadCachedAgentDirectory(
+        host: PairedHost,
+        target: AgentTarget,
+    ): AgentSwitchPolicy.CachedDirectory? {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        val scoped = runCatching {
+            indexStore.load(agentDirectoryKey(host.storageKey, normalized))
+        }.getOrNull()
+        if (scoped != null) {
+            val directory = AgentSwitchPolicy.cachedDirectory(scoped, normalized, targetScoped = true)
+            if (directory.hasDirectory) return directory
+        }
+        val legacy = runCatching { indexStore.load(host.storageKey) }.getOrNull() ?: return null
+        val directory = AgentSwitchPolicy.cachedDirectory(legacy, normalized, targetScoped = false)
+        return directory.takeIf { it.hasDirectory }
+    }
+
+    private suspend fun restoreOriginCacheIfNeeded(origin: AgentSwitchOrigin, phase: Phase) {
+        if (origin.sessions.isNotEmpty()) return
+        val cached = loadCachedAgentDirectory(origin.host, origin.target) ?: return
+        applyCachedDirectory(
+            host = origin.host,
+            target = origin.target,
+            directory = cached,
+            phase = phase,
+            offlineBrowser = origin.offlineBrowser || origin.phase == Phase.FAILED,
+        )
+    }
+
+    private fun isAccountRecord(record: PairedHost): Boolean {
+        if (_state.value.isSelfHosted) return false
+        val usesAccountRelay = record.baseUrl?.let {
+            AccountClient.isAccountOrigin(it, BuildConfig.ACCOUNT_BASE_URL)
+        } == true
+        if (!usesAccountRelay) return false
+        return record.accountDesktopId != null ||
+            AgentSwitchPolicy.isAccountPairing(
+                isSelfHosted = false,
+                deviceId = record.deviceId,
+                hostId = record.hostId,
+                usesAccountRelay = true,
+            )
+    }
+
+    private suspend fun ensureAccountDesktop(record: PairedHost): AccountDesktop {
+        val id = record.accountDesktopId?.takeIf { it.isNotBlank() } ?: record.hostId
+        fun find(list: List<AccountDesktop>): AccountDesktop? = list.firstOrNull {
+            it.deviceId == id || it.deviceId == record.hostId || it.deviceId == record.accountDesktopId
+        }
+        find(_state.value.account.desktops)?.let { return it }
+        val session = _state.value.account.session
+            ?: throw AgentSwitchFailure(string(R.string.agent_switch_default_error))
+        val fetched = runCatching { accountClient.desktops(session.token) }.getOrNull()
+        if (fetched != null) {
+            _state.update { it.copy(account = it.account.copy(desktops = fetched)) }
+        }
+        return find(fetched.orEmpty())
+            ?: throw AgentSwitchFailure(string(R.string.agent_switch_account_desktop_missing))
+    }
+
+    private suspend fun beginEngineChange(
+        record: PairedHost,
+        target: AgentTarget,
+        account: Boolean,
+    ) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        storeAgentChoice(normalized)
+        reconnect.cancel()
+        resetEngineScopedRuntime()
+        invalidateConnectionScope(unregisterPush = account)
+        _state.update { current ->
+            AgentSwitchPolicy.clearedForEngineChange(current, normalized).copy(
+                host = record,
+                phase = Phase.CONNECTING,
+                problem = null,
+                offlineBrowser = false,
+            )
+        }
+        directoryReady = false
+        engineSessionRows = emptyList()
+        hostSessionRows = emptyList()
+        sessionSources = emptyMap()
+        hostCacheScope = record.storageKey
+        browsingOfflineAgent = false
+    }
+
+    /**
+     * Dial the original host record for [target], minting a fresh engine-scoped
+     * token through the account service when this is an account desktop.
+     */
+    private suspend fun connectRecordForTarget(
+        record: PairedHost,
+        target: AgentTarget,
+        isAccountHost: Boolean,
+        awaitDirectory: Boolean,
+        valid: () -> Boolean,
+    ): Boolean {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        if (isAccountHost) {
+            val desktop = ensureAccountDesktop(record)
+            val session = _state.value.account.session
+                ?: throw AgentSwitchFailure(string(R.string.agent_switch_default_error))
+            val selection = _state.value.serverSelection
+            val connection = accountClient.connectToDesktop(
+                token = session.token,
+                deviceId = desktop.deviceId,
+                engine = normalized.engine.wireName,
+            )
+            if (!valid()) throw AgentSwitchSuperseded()
+            val currentSession = _state.value.account.session
+            if (currentSession?.token != session.token ||
+                currentSession?.profile?.id != session.profile.id ||
+                _state.value.serverSelection != selection
+            ) {
+                throw AgentSwitchSuperseded()
+            }
+            val base = me.shirazu.mizar.kit.account.relayRoomUrl(
+                BuildConfig.ACCOUNT_BASE_URL,
+                connection.room,
+            ) ?: throw AgentSwitchFailure(string(R.string.agent_switch_default_error))
+            val serverScope = selection.scope(session.profile.id)
+            val existing = ServerScope.accountDesktopPairing(
+                hosts = credentials.loadAll(),
+                serverScope = serverScope,
+                accountDesktopId = desktop.deviceId,
+            )
+            val pending = PairedHost(
+                hostId = record.hostId.takeIf { it.isNotBlank() } ?: "",
+                hostName = desktop.name.ifBlank { desktop.model.ifBlank { desktop.deviceId } },
+                authority = null,
+                baseUrl = base.trimEnd('/'),
+                deviceId = record.deviceId.takeIf { it.isNotBlank() } ?: "",
+                deviceToken = connection.token,
+                pairedAtMillis = existing?.pairedAtMillis ?: record.pairedAtMillis,
+                pairingId = existing?.pairingId ?: record.pairingId ?: UUID.randomUUID().toString(),
+                accountDesktopId = desktop.deviceId,
+                serverScope = serverScope,
+                label = existing?.label ?: record.label,
+            )
+            if (!valid()) throw AgentSwitchSuperseded()
+            _state.update {
+                it.copy(
+                    host = pending,
+                    account = it.account.copy(desktopsLoading = false, screenOpen = false),
+                    phase = Phase.CONNECTING,
+                    problem = null,
+                    offlineBrowser = false,
+                )
+            }
+            return connect(
+                host = pending,
+                engine = normalized.engine,
+                surface = normalized.surface,
+                awaitDirectory = awaitDirectory,
+                restoreIndex = false,
+            )
+        }
+        if (!valid()) throw AgentSwitchSuperseded()
+        _state.update {
+            it.copy(
+                host = record,
+                phase = Phase.CONNECTING,
+                problem = null,
+                offlineBrowser = false,
+            )
+        }
+        return connect(
+            host = record,
+            engine = normalized.engine,
+            surface = normalized.surface,
+            awaitDirectory = awaitDirectory,
+            restoreIndex = false,
+        )
+    }
+
+    private suspend fun switchAgentOfflineTo(
+        target: AgentTarget,
+        record: PairedHost,
+        valid: () -> Boolean,
+    ): Boolean {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        val directory = loadCachedAgentDirectory(record, normalized) ?: return false
+        if (!valid()) throw AgentSwitchSuperseded()
+        storeAgentChoice(normalized)
+        reconnect.cancel()
+        resetEngineScopedRuntime()
+        val previousPhase = _state.value.phase
+        invalidateConnectionScope(unregisterPush = false)
+        val phase = AgentSwitchPolicy.offlineDirectoryPhase(previousPhase)
+        applyCachedDirectory(
+            host = record,
+            target = normalized,
+            directory = directory,
+            phase = phase,
+            offlineBrowser = true,
+        )
+        browsingOfflineAgent = true
+        if (!valid()) throw AgentSwitchSuperseded()
+        return true
+    }
+
+    private suspend fun applySameEngineSurface(
+        target: AgentTarget,
+        persist: Boolean = true,
+    ) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        if (ownership.current != null && !directoryReady) {
+            if (!refreshSessionsNow()) {
+                throw AgentSwitchFailure(
+                    _state.value.problem ?: string(R.string.agent_switch_directory_failed),
+                )
+            }
+        }
+        activity.setAgentSurface(AgentSwitchPolicy.storedSurface(normalized.engine, normalized.surface))
+        _state.update { it.copy(agentCatalog = it.agentCatalog.copy(current = normalized)) }
+        val visible = filterSessionsForScope(
+            rows = engineSessionRows,
+            engine = normalized.engine,
+            surface = normalized.surface,
+            sources = sessionSources,
+        )
+        hostSessionRows = visible
+        _state.update { it.copy(sessions = visible, problem = null) }
+        directoryReady = true
+        index.regroup()
+        val selected = _state.value.selectedSessionId
+        if (selected != null && visible.none { it.sessionId == selected }) {
+            clearSelectedSessionForScope()
+        }
+        if (persist) {
+            index.persist()
+            _state.value.host?.let { host ->
+                val current = _state.value
+                persistEngineDirectory(
+                    host = host,
+                    target = normalized,
+                    sessions = visible,
+                    titles = current.titles,
+                    workspacePaths = current.workspacePaths.toList(),
+                )
+            }
+        }
+    }
+
+    private fun clearSelectedSessionForScope() {
+        _state.update {
+            it.copy(
+                selectedSessionId = null,
+                conversation = emptyList(),
+                turns = emptyList(),
+                stats = null,
+                oldestSeq = null,
+                hasMore = false,
+                exhausted = false,
+                conversationError = null,
+                statsError = null,
+                pending = null,
+                newestSeq = null,
+                activity = null,
+                activityExpanded = false,
+                activityLoading = false,
+                activityLoadingOlder = false,
+                activityError = null,
+            )
+        }
+        narratives.select(null)
+        composerInput.open(null)
+        hostTools.sessionChanged()
+        activityPanel.cancel()
+        clearAttachments()
+        openLiveStream(null)
+    }
+
+    private suspend fun applyAgentChoice(
+        target: AgentTarget,
+        origin: AgentSwitchOrigin,
+        forceReload: Boolean,
+        valid: () -> Boolean,
+    ) {
+        val normalized = AgentSwitchPolicy.normalized(target)
+        val state = _state.value
+        val record = state.host?.takeIf { it.storageKey == origin.host.storageKey } ?: origin.host
+        val isSelfHosted = state.isSelfHosted
+        val usesAccountRelay = record.baseUrl?.let {
+            AccountClient.isAccountOrigin(it, BuildConfig.ACCOUNT_BASE_URL)
+        } == true
+        val isAccountHost = !isSelfHosted && usesAccountRelay && (
+            record.accountDesktopId != null ||
+                AgentSwitchPolicy.isAccountPairing(
+                    isSelfHosted = isSelfHosted,
+                    deviceId = record.deviceId,
+                    hostId = record.hostId,
+                    usesAccountRelay = usesAccountRelay,
+                )
+            )
+        val currentEngine = effectiveTarget().engine
+        val isConnected = ownership.current != null
+        val targetAvailable: Boolean? = if (isConnected && state.agentCatalog.served.isNotEmpty()) {
+            state.agentCatalog.isAvailable(normalized)
+        } else {
+            null
+        }
+        val route = AgentSwitchPolicy.route(
+            isOpenHost = state.host?.storageKey == record.storageKey,
+            isAccountHost = isAccountHost,
+            isSelfHosted = isSelfHosted,
+            currentEngine = currentEngine,
+            targetEngine = normalized.engine,
+            targetAvailable = targetAvailable,
+        )
+        val returningToAccountEngine = AgentSwitchPolicy.isReturningToAccountEngine(
+            route = route,
+            browsingOfflineAgent = browsingOfflineAgent,
+            recordEngine = lastOnlineEngine,
+            targetEngine = normalized.engine,
+        )
+        val disconnectedSwitch = AgentSwitchPolicy.shouldUseOfflineDirectory(
+            route = route,
+            isConnected = isConnected,
+            forceReload = forceReload,
+            returningToAccountEngine = returningToAccountEngine,
+        )
+        if (route == AgentSwitchPolicy.Route.CACHED_DIRECTORY || disconnectedSwitch) {
+            val switched = switchAgentOfflineTo(normalized, record, valid)
+            if (!valid()) throw AgentSwitchSuperseded()
+            if (!switched) throw AgentSwitchFailure(string(R.string.agent_switch_no_cache))
+            return
+        }
+        if (route == AgentSwitchPolicy.Route.STORED_PREFERENCE) {
+            storeAgentChoice(normalized)
+            return
+        }
+        if (route == AgentSwitchPolicy.Route.SAME_ENGINE_SURFACE) {
+            if (!forceReload && normalized == effectiveTarget() && directoryReady) return
+            if (!isConnected) {
+                if (!forceReload) {
+                    val switched = switchAgentOfflineTo(normalized, record, valid)
+                    if (!valid()) throw AgentSwitchSuperseded()
+                    if (!switched) throw AgentSwitchFailure(string(R.string.agent_switch_no_cache))
+                    return
+                }
+                beginEngineChange(record, normalized, account = isAccountHost)
+                val connected = connectRecordForTarget(
+                    record = record,
+                    target = normalized,
+                    isAccountHost = isAccountHost,
+                    awaitDirectory = true,
+                    valid = valid,
+                )
+                if (!valid()) throw AgentSwitchSuperseded()
+                if (!connected) {
+                    throw AgentSwitchFailure(
+                        _state.value.problem ?: string(R.string.agent_switch_directory_failed),
+                    )
+                }
+                return
+            }
+            applySameEngineSurface(normalized, persist = true)
+            if (!valid()) throw AgentSwitchSuperseded()
+            if (forceReload) {
+                val loaded = refreshSessionsNow()
+                if (!valid()) throw AgentSwitchSuperseded()
+                if (!loaded) {
+                    throw AgentSwitchFailure(
+                        _state.value.problem ?: string(R.string.agent_switch_directory_failed),
+                    )
+                }
+            }
+            return
+        }
+        // Online reconnect routes: account desktop mints an engine-scoped token,
+        // stored/self-hosted pairings redial the same record.
+        if (!forceReload && normalized == effectiveTarget() && isConnected && directoryReady) return
+        beginEngineChange(record, normalized, account = isAccountHost)
+        if (!valid()) throw AgentSwitchSuperseded()
+        val connected = connectRecordForTarget(
+            record = record,
+            target = normalized,
+            isAccountHost = isAccountHost,
+            awaitDirectory = true,
+            valid = valid,
+        )
+        if (!valid()) throw AgentSwitchSuperseded()
+        if (!connected) {
+            throw AgentSwitchFailure(
+                _state.value.problem ?: string(
+                    if (ownership.current != null) R.string.agent_switch_directory_failed
+                    else R.string.agent_switch_default_error,
+                ),
+            )
+        }
+    }
+
+    private suspend fun reconnectOriginOnce(origin: AgentSwitchOrigin): Boolean {
+        return try {
+            connectRecordForTarget(
+                record = origin.host,
+                target = origin.target,
+                isAccountHost = isAccountRecord(origin.host),
+                awaitDirectory = true,
+                valid = { true },
+            )
+        } catch (superseded: AgentSwitchSuperseded) {
+            false
+        }
+    }
+
+    private suspend fun recoverFailedAgentSwitch(origin: AgentSwitchOrigin) {
+        reconnect.cancel()
+        val state = _state.value
+        val scopeChanged = state.host?.storageKey != origin.host.storageKey ||
+            effectiveTarget() != origin.target
+        // "connectedNow" is about the original connection still being live, not a
+        // target socket that the failure cleanup is about to close.
+        val originalStillLive = origin.originSocket?.let { ownership.owns(it) } == true &&
+            state.host?.storageKey == origin.host.storageKey
+        val connectedNow = originalStillLive
+        val recovery = AgentSwitchPolicy.recovery(
+            origin = AgentSwitchPolicy.Origin(
+                hostId = origin.host.hostId,
+                target = origin.target,
+                phase = origin.phase,
+                wasConnected = origin.wasConnected,
+            ),
+            scopeChanged = scopeChanged,
+            connectedNow = connectedNow,
+        )
+        val fullRestore = recovery.restoreHost || recovery.loadCachedDirectory || scopeChanged ||
+            state.host?.storageKey != origin.host.storageKey || effectiveTarget() != origin.target
+        if (fullRestore) {
+            if (!originalStillLive && (ownership.current != null || state.host?.storageKey != origin.host.storageKey)) {
+                resetEngineScopedRuntime()
+                invalidateConnectionScope(unregisterPush = false)
+            }
+            activity.setAgentEngine(origin.target.engine)
+            activity.setAgentSurface(AgentSwitchPolicy.storedSurface(origin.target.engine, origin.target.surface))
+            restoreAgentSwitchOrigin(origin, recovery.phase)
+            restoreOriginCacheIfNeeded(origin, recovery.phase)
+            // A failed target token must not replace the original pairing on disk.
+            runCatching { credentials.save(origin.host) }
+        } else {
+            _state.update { it.copy(phase = recovery.phase) }
+        }
+        if (recovery.retryOriginalConnection) {
+            val reconnected = try {
+                reconnectOriginOnce(origin)
+            } catch (_: Throwable) {
+                false
+            }
+            if (reconnected) {
+                browsingOfflineAgent = false
+                _state.update {
+                    it.copy(
+                        phase = Phase.READY,
+                        offlineBrowser = false,
+                        problem = null,
+                        agentCatalog = it.agentCatalog.copy(current = origin.target),
+                    )
+                }
+                activity.setAgentEngine(origin.target.engine)
+                activity.setAgentSurface(AgentSwitchPolicy.storedSurface(origin.target.engine, origin.target.surface))
+                lastOnlineEngine = origin.target.engine
+            } else {
+                if (ownership.current != null) {
+                    resetEngineScopedRuntime()
+                    invalidateConnectionScope(unregisterPush = false)
+                }
+                activity.setAgentEngine(origin.target.engine)
+                activity.setAgentSurface(AgentSwitchPolicy.storedSurface(origin.target.engine, origin.target.surface))
+                val hasCache = origin.sessions.isNotEmpty() ||
+                    loadCachedAgentDirectory(origin.host, origin.target) != null
+                val offlinePhase = AgentSwitchPolicy.recoveredOfflinePhase(hasCache)
+                val phase = offlinePhase ?: recovery.phase
+                restoreAgentSwitchOrigin(origin, phase)
+                restoreOriginCacheIfNeeded(origin, phase)
+                runCatching { credentials.save(origin.host) }
+                _state.update {
+                    it.copy(
+                        phase = phase,
+                        offlineBrowser = offlinePhase != null || origin.offlineBrowser,
+                        problem = null,
+                        agentCatalog = it.agentCatalog.copy(current = origin.target),
+                    )
+                }
+                browsingOfflineAgent = offlinePhase != null
+                lastOnlineEngine = origin.lastOnlineEngine ?: origin.target.engine
+            }
+        } else if (fullRestore) {
+            restoreOriginCacheIfNeeded(origin, recovery.phase)
+        }
+        if (_state.value.host?.storageKey == origin.host.storageKey) {
+            composerInput.open(composerScope())
+        }
+    }
+
+    private suspend fun performAgentSwitch(
+        ticket: AgentSwitchCoordinator.Ticket,
+        origin: AgentSwitchOrigin,
+        forceReload: Boolean,
+    ): String? {
+        val target = AgentSwitchPolicy.normalized(ticket.target)
+        val valid: () -> Boolean = {
+            agentSwitches.isCurrent(ticket) &&
+                _state.value.host?.storageKey == origin.host.storageKey
+        }
+        return try {
+            applyAgentChoice(target, origin, forceReload, valid)
+            if (!valid()) return null
+            val current = effectiveTarget()
+            if (current.engine != target.engine ||
+                (target.engine.hasSurfaces && current.surface != target.surface)
+            ) {
+                throw AgentSwitchFailure(
+                    scopeMismatchText(target.engine, current.engine.wireName),
+                )
+            }
+            if (ownership.current != null) {
+                val reported = _state.value.agentCatalog.current?.engine
+                if (reported != null && reported != target.engine) {
+                    throw AgentSwitchFailure(scopeMismatchText(target.engine, reported.wireName))
+                }
+            }
+            if (!directoryReady) {
+                throw AgentSwitchFailure(
+                    string(
+                        if (ownership.current != null) R.string.agent_switch_directory_failed
+                        else R.string.agent_switch_no_cache,
+                    ),
+                )
+            }
+            null
+        } catch (superseded: AgentSwitchSuperseded) {
+            null
+        } catch (cancelled: CancellationException) {
+            if (!agentSwitches.isCurrent(ticket)) return null
+            withContext(NonCancellable) { recoverFailedAgentSwitch(origin) }
+            string(R.string.agent_switch_default_error)
+        } catch (failure: Throwable) {
+            if (!agentSwitches.isCurrent(ticket)) return null
+            withContext(NonCancellable) { recoverFailedAgentSwitch(origin) }
+            if (failure is AgentSwitchFailure) {
+                failure.message?.takeIf { it.isNotBlank() }
+                    ?: string(R.string.agent_switch_default_error)
+            } else {
+                messageOf(failure, origin.host.authority ?: origin.host.baseUrl)
+            }
+        }
+    }
+
+    private fun startAgentSwitch(
+        target: AgentTarget,
+        originalTarget: AgentTarget?,
+        forceReload: Boolean,
+    ) {
+        if (_state.value.localAgentActive) return
+        val normalized = AgentSwitchPolicy.normalized(target)
+        val ticket = agentSwitches.begin(normalized) ?: return
+        val host = _state.value.host
+        if (host == null) {
+            agentSwitches.finish(ticket)
+            _state.update {
+                it.copy(
+                    agentSwitch = AgentSwitchUiState(
+                        target = normalized,
+                        running = false,
+                        error = string(R.string.agent_switch_no_computer),
+                    ),
+                )
+            }
+            return
+        }
+        val originTarget = AgentSwitchPolicy.normalized(originalTarget ?: effectiveTarget())
+        val origin = captureAgentSwitchOrigin(host, originTarget)
+        agentSwitchOrigin = origin
+        agentSwitchForceReload = forceReload
+        reconnect.cancel()
+        _state.update {
+            it.copy(agentSwitch = AgentSwitchUiState(target = normalized, running = true, error = null))
+        }
+        agentSwitchJob = viewModelScope.launch {
+            // Let the full-screen cover draw before disk or network work starts.
+            yield()
+            if (!agentSwitches.isCurrent(ticket)) return@launch
+            val error = performAgentSwitch(ticket, origin, forceReload)
+            if (!agentSwitches.isCurrent(ticket)) return@launch
+            if (agentSwitches.finish(ticket)) {
+                agentSwitchJob = null
+                if (error != null) {
+                    _state.update {
+                        it.copy(
+                            agentSwitch = AgentSwitchUiState(
+                                target = normalized,
+                                running = false,
+                                error = error,
+                            ),
+                        )
+                    }
+                } else {
+                    agentSwitchOrigin = null
+                    agentSwitchForceReload = false
+                    _state.update { it.copy(agentSwitch = null) }
+                }
+            }
+        }
     }
 
     /** Switch the conversation scope to another agent on the same computer. */
     fun chooseAgent(target: AgentTarget) {
-        activity.setAgentSurface(target.surface)
-        activity.setAgentEngine(target.engine)
-        _state.update { it.copy(agentCatalog = it.agentCatalog.copy(current = target)) }
-        // The scope travels in the hello frame, so a live socket cannot adopt it:
-        // the same rule as signing in or out.
-        reconnectForIdentity()
+        startAgentSwitch(target, originalTarget = null, forceReload = false)
+    }
+
+    /** Retry the failed switch with a forced directory reload; only after the previous ticket closed. */
+    fun retryAgentSwitch() {
+        val ui = _state.value.agentSwitch ?: return
+        if (ui.running || ui.error == null) return
+        val origin = agentSwitchOrigin ?: return
+        startAgentSwitch(ui.target, originalTarget = origin.target, forceReload = true)
+    }
+
+    /** Leave the failure card on the already-restored original scope. */
+    fun dismissAgentSwitchError() {
+        val ui = _state.value.agentSwitch ?: return
+        if (ui.running || ui.error == null) return
+        agentSwitchOrigin = null
+        agentSwitchForceReload = false
+        _state.update { it.copy(agentSwitch = null) }
     }
 
     // ── the local agent ─────────────────────────────────────────────────────
@@ -3437,6 +4591,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Run conversations on this phone instead of on a computer. */
     fun useLocalAgent() {
         if (_state.value.localAgentActive) return
+        abortAgentSwitch()
         val generation = invalidateConnectionScope(unregisterPush = true)
         viewModelScope.launch {
             _state.update {
@@ -3515,6 +4670,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** Leave the phone's kernel and go back to the computer this phone is paired with. */
     fun leaveLocalAgent() {
         if (!_state.value.localAgentActive) return
+        abortAgentSwitch()
         val host = _state.value.host
             ?.takeIf { it.deviceToken != me.shirazu.dshmizar.localagent.LocalAgentHost.LOCAL_TOKEN }
             ?: _state.value.hosts.lastOrNull()
@@ -5106,6 +6262,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
          * relay is already listening for this room.
          */
         const val RELAY_SWITCH_DELAY_MILLIS = 700L
+
+        /** How long a fresh socket gets to answer the scope-confirming `host.info`. */
+        const val SCOPE_INFO_TIMEOUT_MILLIS = 15_000L
 
         /** The transcript page an open session starts with. */
         const val FULL_PAGE = CONVERSATION_FULL_PAGE

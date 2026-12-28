@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Agent 切换全屏遮罩与可恢复失败的文案。独立区域文件，不改公共 strings.xml。 -->
+<resources>
+    <string name="agent_switch_loading">正在切换 Agent…</string>
+    <string name="agent_switch_progress">正在切换到 %1$s…</string>
+    <string name="agent_switch_failed_title">无法切换 Agent</string>
+    <string name="agent_switch_retry">重试</string>
+    <string name="agent_switch_back">返回</string>
+    <string name="agent_switch_no_computer">没有可切换的电脑。</string>
+    <string name="agent_switch_no_cache">这个 Agent 还没有可用的本地缓存会话。</string>
+    <string name="agent_switch_directory_failed">电脑已连接，但会话列表尚未加载完成。</string>
+    <string name="agent_switch_default_error">无法打开所选 Agent，请重试。</string>
+    <string name="agent_switch_account_desktop_missing">无法读取账户电脑列表，请重试。</string>
+    <string name="agent_switch_scope_mismatch">电脑未确认 %1$s（回报 %2$s），请重试。</string>
+</resources>
