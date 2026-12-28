@@ -2,36 +2,47 @@ package me.shirazu.dshmizar.ui.shell
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import me.shirazu.dshmizar.FilePreviewUiState
 import me.shirazu.dshmizar.R
 import me.shirazu.dshmizar.UiState
+import me.shirazu.dshmizar.ui.conversation.SessionFilesPanel
 import me.shirazu.dshmizar.ui.conversation.SessionInfoPane
 import me.shirazu.dshmizar.ui.conversation.SubagentList
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.SegmentedControl
+import me.shirazu.mizar.kit.SessionFilesAggregator
+import me.shirazu.mizar.kit.SessionFilesSnapshot
+import me.shirazu.mizar.kit.WorkspaceGitFileEntry
+import me.shirazu.mizar.kit.WorkspaceGitStatus
 
 /**
- * The three pages of the right-hand plane.
+ * The pages of the right-hand plane.
  *
- * Turns, the subagents a session spawned, and the selected session's own facts. iOS
- * keeps the same three in its drawer (`SessionSidePlane`), and so does the wide
- * layout. This switcher is shared, so a phone and a tablet cannot drift into two
- * different side panels.
+ * The visible switcher is `Turns / Files / Session Info`, matching iOS's
+ * `SessionSidePlane`. [SUBAGENTS] stays as a compatibility value and legacy
+ * entry point while sub-agents move to the top status dock; it is not one of the
+ * switcher's pages and still renders [SubagentList] when opened directly.
  */
-enum class SidePage { TURNS, SUBAGENTS, SESSION_INFO }
+enum class SidePage { TURNS, FILES, SESSION_INFO, SUBAGENTS }
+
+/** The pages the switcher offers, in display order. */
+internal val SidePlaneSwitcherPages: List<SidePage> = listOf(
+    SidePage.TURNS,
+    SidePage.FILES,
+    SidePage.SESSION_INFO,
+)
 
 /**
  * The right-hand plane: one switcher, three pages.
@@ -44,6 +55,16 @@ enum class SidePage { TURNS, SUBAGENTS, SESSION_INFO }
  * @param now - the clock the turn index measures durations against.
  * @param onScreen - which turns the conversation is currently showing.
  * @param onPick - called when a turn is picked from the index.
+ * @param sessionFiles - the aggregated files page snapshot; when null the panel
+ *   folds the session's turns, narrative and workspace Git paths itself.
+ * @param gitEntries - working-tree entries used for the per-row diff shortcut.
+ * @param workspaceGit - working-tree summary for the files page header.
+ * @param previewUnlocked - when false the files page explains the lock and rows
+ *   still open the preview sheet's locked explanation.
+ * @param onOpenFile - open a file preview for `(path, name)`.
+ * @param onOpenDiff - open the workspace Git diff for a path.
+ * @param onRemovePreview - drop one preview history entry.
+ * @param onClearHistory - clear the session's preview history footprint.
  */
 @Composable
 fun SidePlane(
@@ -55,8 +76,39 @@ fun SidePlane(
     onScreen: Set<Int>,
     onPick: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    sessionFiles: SessionFilesSnapshot? = null,
+    gitEntries: List<WorkspaceGitFileEntry> = emptyList(),
+    workspaceGit: WorkspaceGitStatus? = null,
+    previewUnlocked: Boolean = state.advancedFeaturesUnlocked,
+    onOpenFile: (path: String, name: String) -> Unit = { _, _ -> },
+    onOpenDiff: (path: String) -> Unit = {},
+    onRemovePreview: (id: String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
 ) {
-    androidx.compose.foundation.layout.Column(
+    val selectedSessionRoot = state.sessions
+        .firstOrNull { it.sessionId == state.selectedSessionId }
+        ?.cwd
+    val resolvedSnapshot = sessionFiles ?: remember(
+        state.turns,
+        state.narrative,
+        selectedSessionRoot,
+        gitEntries,
+    ) {
+        SessionFilesAggregator.aggregate(
+            turns = state.turns,
+            narrative = state.narrative,
+            previewHistory = emptyList(),
+            cachedIds = emptySet(),
+            workspaceRoot = selectedSessionRoot,
+            gitPaths = gitEntries.map { it.path },
+        )
+    }
+    val pageLabels = listOf(
+        stringResource(R.string.side_page_turns),
+        stringResource(R.string.side_page_files),
+        stringResource(R.string.side_page_session_info),
+    )
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MizarColors.SidebarBackground)
@@ -68,13 +120,9 @@ fun SidePlane(
         // three-way choice the theme picker and the sign-in/create toggle make, and
         // it carries the travelling highlight the rest of the app uses for one.
         SegmentedControl(
-            options = listOf(
-                stringResource(R.string.side_page_turns),
-                stringResource(R.string.side_page_subagents),
-                stringResource(R.string.side_page_session_info),
-            ),
-            selected = page.ordinal,
-            onSelect = { onPage(SidePage.entries[it]) },
+            options = pageLabels,
+            selected = SidePlaneSwitcherPages.indexOf(page),
+            onSelect = { index -> onPage(SidePlaneSwitcherPages[index]) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
         )
 
@@ -85,6 +133,20 @@ fun SidePlane(
                 onScreen = onScreen,
                 onPick = onPick,
             )
+
+            SidePage.FILES -> SessionFilesPanel(
+                snapshot = resolvedSnapshot,
+                gitEntries = gitEntries,
+                workspaceGit = workspaceGit,
+                workspaceRoot = selectedSessionRoot,
+                previewUnlocked = previewUnlocked,
+                onOpenFile = onOpenFile,
+                onOpenDiff = onOpenDiff,
+                onRemovePreview = onRemovePreview,
+                onClearHistory = onClearHistory,
+            )
+
+            SidePage.SESSION_INFO -> SessionInfoPane(state)
 
             SidePage.SUBAGENTS -> {
                 val children = state.sessions.filter {
@@ -99,8 +161,6 @@ fun SidePlane(
                     SubagentList(state = state, children = children)
                 }
             }
-
-            SidePage.SESSION_INFO -> SessionInfoPane(state)
         }
     }
 }

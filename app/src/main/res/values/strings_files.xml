@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Strings for the P1-1 side-plane files page, the preview sheet additions
+  (syntax highlighting, full PDF paging, diff shortcut) and the extended
+  session-info fields. Kept out of the shared strings.xml so concurrent agents
+  do not edit the same catalogue.
+-->
+<resources>
+
+    <!-- Side plane -->
+    <string name="side_page_files">Files</string>
+
+    <!-- Session files page -->
+    <string name="session_files_filter_all">All</string>
+    <string name="session_files_filter_delivered">Delivered</string>
+    <string name="session_files_filter_modified">Modified</string>
+    <string name="session_files_filter_history">Preview history</string>
+    <string name="session_files_outputs_title">Session outputs</string>
+    <string name="session_files_history_title">Preview history</string>
+    <string name="session_files_delivered_badge">Delivered</string>
+    <string name="session_files_created">Created</string>
+    <string name="session_files_modified">Modified</string>
+    <string name="session_files_turn">Turn %1$d</string>
+    <string name="session_files_unknown_path">Path unknown</string>
+    <string name="session_files_unavailable_preview">Preview unavailable</string>
+    <string name="session_files_workspace_changed">Uncommitted</string>
+    <string name="session_files_workspace_count">Workspace %1$d uncommitted</string>
+    <string name="session_files_open_diff">View diff</string>
+    <string name="session_files_cached">Cached</string>
+    <string name="session_files_remove_history">Remove from history</string>
+    <string name="session_files_clear">Clear</string>
+    <string name="session_files_clear_title">Clear preview history?</string>
+    <string name="session_files_clear_body">Only the browsing trail is cleared. Copies cached on this phone are kept.</string>
+    <string name="session_files_cancel">Cancel</string>
+    <string name="session_files_view_all">View all %1$d preview records</string>
+    <string name="session_files_empty_all">No files from this session yet.</string>
+    <string name="session_files_empty_delivered">No delivered files yet.</string>
+    <string name="session_files_empty_modified">No modified files yet.</string>
+    <string name="session_files_empty_history">No preview history yet.</string>
+    <string name="session_files_locked_title">File previews are locked</string>
+    <string name="session_files_locked_body">Previewing files on the computer needs a paid account, a local network link, or a self-hosted relay. The file list stays available here.</string>
+
+    <!-- File preview additions -->
+    <string name="file_preview_wrap_toggle">Toggle line wrap</string>
+    <string name="file_preview_wrap_on">Line wrap on</string>
+    <string name="file_preview_wrap_off">Line wrap off</string>
+    <string name="file_preview_open_diff">View this file in the diff reader</string>
+    <string name="file_preview_pdf_total">%1$d pages</string>
+    <string name="file_preview_pdf_pager">Page %1$d of %2$d</string>
+    <string name="file_preview_pdf_prev">Previous page</string>
+    <string name="file_preview_pdf_next">Next page</string>
+    <string name="file_preview_pdf_page_loading">Rendering page %1$d…</string>
+    <string name="file_preview_pdf_loaded_pages">Loaded %1$d of %2$d pages</string>
+    <string name="file_preview_pdf_retry_page">Retry page %1$d</string>
+    <string name="file_preview_line_count">%1$d lines</string>
+
+    <!-- Session info additions -->
+    <string name="session_info_host">Host</string>
+    <string name="session_info_device">Device</string>
+    <string name="session_info_session_id">Session ID</string>
+    <string name="session_info_provenance">Delegated from</string>
+    <string name="session_info_cache_hit">Cache hit %1$d%%</string>
+    <string name="session_info_context_high">Context is %1$d%% full</string>
+    <string name="session_info_context_critical">Context is almost full (%1$d%%)</string>
+    <string name="session_info_copy_directory">Copy directory</string>
+    <string name="session_info_copy_session_id">Copy session ID</string>
+</resources>

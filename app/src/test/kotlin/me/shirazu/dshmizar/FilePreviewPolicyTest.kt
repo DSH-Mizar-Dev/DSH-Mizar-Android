@@ -2,8 +2,10 @@ package me.shirazu.dshmizar
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.sqrt
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Base64
@@ -27,6 +29,117 @@ class FilePreviewPolicyTest {
         assertTrue(FilePreviewPolicy.isLocalFileLink("file:///tmp/report.pdf"))
         assertFalse(FilePreviewPolicy.isLocalFileLink("https://example.com/report.pdf"))
         assertEquals("docs/read me.md", FilePreviewPolicy.localPath("docs/read%20me.md#intro"))
+    }
+
+    @Test
+    fun localFileLinkResolvesPathNameAndKindThroughTheOneClassifier() {
+        val link = FilePreviewPolicy.localFileLink("file:///work/docs/read%20me.kt#L12")
+        assertTrue(link != null)
+        assertEquals("/work/docs/read me.kt", link!!.path)
+        assertEquals("read me.kt", link.name)
+        assertEquals(FilePreviewKind.TEXT, link.kind)
+        assertTrue(link.supported)
+
+        val pdf = FilePreviewPolicy.localFileLink("reports/quarterly.PDF?raw=1")
+        assertEquals("reports/quarterly.PDF", pdf!!.path)
+        assertEquals("quarterly.PDF", pdf.name)
+        assertEquals(FilePreviewKind.PDF, pdf.kind)
+
+        val zip = FilePreviewPolicy.localFileLink("archive.zip")
+        assertEquals(FilePreviewKind.OTHER, zip!!.kind)
+        assertFalse(zip.supported)
+
+        assertNull(FilePreviewPolicy.localFileLink("https://example.com/a.md"))
+        assertNull(FilePreviewPolicy.localFileLink("mailto:someone@example.com"))
+        assertNull(FilePreviewPolicy.localFileLink("  "))
+        assertNull(FilePreviewPolicy.localFileLink("#anchor"))
+        assertNull(FilePreviewPolicy.localFileLink("file://"))
+    }
+
+    @Test
+    fun sourceAndConfigExtensionsClassifyAsTextThroughTheSamePolicy() {
+        val textNames = listOf(
+            "Main.kt", "Main.kts", "App.java", "index.tsx", "index.jsx", "run.py",
+            "data.jsonc", "config.yaml", "config.yml", "Cargo.toml", "notes.ini",
+            "Dockerfile", "Makefile", "lib.rs", "main.go", "style.scss", "page.html",
+            "layout.xml", "script.sh", "deploy.ps1", "query.sql", "patch.diff",
+        )
+        for (name in textNames) {
+            assertEquals(name, FilePreviewKind.TEXT, FilePreviewPolicy.kindOf(name))
+            assertTrue(name, FilePreviewPolicy.isSupported(name))
+        }
+        assertEquals(FilePreviewKind.MARKDOWN, FilePreviewPolicy.kindOf("README.markdown"))
+        assertEquals(FilePreviewKind.PDF, FilePreviewPolicy.kindOf("a.PDF"))
+        assertEquals(FilePreviewKind.OTHER, FilePreviewPolicy.kindOf("archive.zip"))
+        assertEquals(FilePreviewKind.OTHER, FilePreviewPolicy.kindOf(""))
+    }
+
+    @Test
+    fun pdfPagesAreLoadedLazilyWithPreparedNeighboursAndWindowedMemory() {
+        // A document past the old three-page cap is fully addressable.
+        assertEquals(
+            listOf(9, 10, 11, 12),
+            FilePreviewPolicy.pdfPagesNeeded(
+                visible = 10..11,
+                pageCount = 50,
+                loaded = emptySet(),
+                loading = emptySet(),
+                failed = emptySet(),
+            ),
+        )
+        // Already loaded, in-flight and failed pages are not requested again.
+        assertEquals(
+            listOf(9, 12),
+            FilePreviewPolicy.pdfPagesNeeded(
+                visible = 10..11,
+                pageCount = 50,
+                loaded = setOf(10),
+                loading = setOf(11),
+                failed = emptySet(),
+            ),
+        )
+        assertEquals(
+            listOf(10, 11),
+            FilePreviewPolicy.pdfPagesNeeded(
+                visible = 10..11,
+                pageCount = 50,
+                loaded = emptySet(),
+                loading = emptySet(),
+                failed = setOf(9, 12),
+            ),
+        )
+        // Edges clamp to the document.
+        assertEquals(
+            listOf(0, 1),
+            FilePreviewPolicy.pdfPagesNeeded(0..0, 30, emptySet(), emptySet(), emptySet()),
+        )
+        assertEquals(
+            listOf(98, 99),
+            FilePreviewPolicy.pdfPagesNeeded(99..99, 100, emptySet(), emptySet(), emptySet()),
+        )
+        assertTrue(FilePreviewPolicy.pdfPagesNeeded(0..0, 0, emptySet(), emptySet(), emptySet()).isEmpty())
+        assertTrue(FilePreviewPolicy.pdfPagesNeeded(IntRange.EMPTY, 10, emptySet(), emptySet(), emptySet()).isEmpty())
+
+        // Memory stays bounded to a window around the page being read.
+        val pages = mapOf(1 to "a", 2 to "b", 3 to "c", 10 to "j", 11 to "k", 12 to "l")
+        val kept = FilePreviewPolicy.retainPdfPages(pages, focusIndex = 11)
+        assertEquals(FilePreviewPolicy.MAX_PDF_LOADED_PAGES, kept.size)
+        assertTrue(11 in kept && 10 in kept && 12 in kept)
+        assertFalse(1 in kept)
+        assertEquals(listOf(11, 10, 12), kept.keys.take(3))
+        assertTrue(FilePreviewPolicy.retainPdfPages(pages, 11, limit = 0).isEmpty())
+        assertEquals(mapOf(10 to "j"), FilePreviewPolicy.retainPdfPages(pages, 10, limit = 1))
+
+        // Per-page pixel cap.
+        assertEquals(2.0, FilePreviewPolicy.pdfPageScale(100, 100), 1e-9)
+        val scale = FilePreviewPolicy.pdfPageScale(4000, 4000)
+        assertEquals(sqrt(FilePreviewPolicy.MAX_PDF_PIXELS / 16_000_000.0), scale, 1e-9)
+        val scaledPixels = (4000 * scale).toLong() * (4000 * scale).toLong()
+        assertTrue(scaledPixels <= FilePreviewPolicy.MAX_PDF_PIXELS)
+        assertEquals(0.0, FilePreviewPolicy.pdfPageScale(0, 10), 0.0)
+        val hugeScale = FilePreviewPolicy.pdfPageScale(100_000, 100_000)
+        assertEquals(sqrt(FilePreviewPolicy.MAX_PDF_PIXELS / 10_000_000_000.0), hugeScale, 1e-9)
+        assertTrue((100_000 * hugeScale).toLong() * (100_000 * hugeScale).toLong() <= FilePreviewPolicy.MAX_PDF_PIXELS)
     }
 
     @Test

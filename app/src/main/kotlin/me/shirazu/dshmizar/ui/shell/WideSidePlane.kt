@@ -10,6 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import me.shirazu.dshmizar.FilePreviewUiState
 import me.shirazu.dshmizar.UiState
+import me.shirazu.mizar.kit.SessionFilesSnapshot
+import me.shirazu.mizar.kit.WorkspaceGitFileEntry
+import me.shirazu.mizar.kit.WorkspaceGitStatus
 
 /**
  * The right column on a wide screen: the same three pages as the phone's drawer,
@@ -20,10 +23,18 @@ import me.shirazu.dshmizar.UiState
  *
  * @param state - everything the pages read.
  * @param preview - retained for the shared shell call site. Previews open in their
- *   own modal sheet, while the standing third page is session information.
+ *   own modal sheet, while the standing middle page is the session files page.
  * @param onScreen - which turns the conversation is currently showing.
  * @param onPick - called when a turn is picked from the index.
- * @param onLoadSubagentTitles - called when the subagents page comes to the front.
+ * @param onLoadSubagentTitles - called when the legacy subagents page comes to the front.
+ * @param sessionFiles - aggregated files snapshot; derived from [state] when null.
+ * @param gitEntries - working-tree entries for the diff shortcut.
+ * @param workspaceGit - working-tree summary for the files page header.
+ * @param previewUnlocked - gate for preview affordances on the files page.
+ * @param onOpenFile - open a file preview for `(path, name)`.
+ * @param onOpenDiff - open the workspace Git diff for a path.
+ * @param onRemovePreview - drop one preview history entry.
+ * @param onClearHistory - clear the session's preview history footprint.
  */
 @Composable
 fun WideSidePlane(
@@ -32,10 +43,18 @@ fun WideSidePlane(
     onScreen: Set<Int>,
     onPick: (Int) -> Unit,
     onLoadSubagentTitles: () -> Unit = {},
+    sessionFiles: SessionFilesSnapshot? = null,
+    gitEntries: List<WorkspaceGitFileEntry> = emptyList(),
+    workspaceGit: WorkspaceGitStatus? = null,
+    previewUnlocked: Boolean = state.advancedFeaturesUnlocked,
+    onOpenFile: (path: String, name: String) -> Unit = { _, _ -> },
+    onOpenDiff: (path: String) -> Unit = {},
+    onRemovePreview: (id: String) -> Unit = {},
+    onClearHistory: () -> Unit = {},
 ) {
     var page by remember { mutableStateOf(SidePage.TURNS) }
-    // Only read the children's names when their page is actually in front, and
-    // read them again for a different session.
+    // Only read the children's names when their legacy page is actually in front,
+    // and read them again for a different session.
     LaunchedEffect(page, state.selectedSessionId) {
         if (page == SidePage.SUBAGENTS) onLoadSubagentTitles()
     }
@@ -48,5 +67,13 @@ fun WideSidePlane(
         onScreen = onScreen,
         onPick = onPick,
         modifier = Modifier.fillMaxSize(),
+        sessionFiles = sessionFiles,
+        gitEntries = gitEntries,
+        workspaceGit = workspaceGit,
+        previewUnlocked = previewUnlocked,
+        onOpenFile = onOpenFile,
+        onOpenDiff = onOpenDiff,
+        onRemovePreview = onRemovePreview,
+        onClearHistory = onClearHistory,
     )
 }

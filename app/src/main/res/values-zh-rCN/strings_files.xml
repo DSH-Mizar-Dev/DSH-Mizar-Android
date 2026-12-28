@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P1-1 侧栏文件页、预览页新增能力（源码高亮、完整 PDF 懒加载、Diff 入口）与
+  会话信息扩展字段的中文文案。与共享 strings.xml 分开，避免并行代理互相冲突。
+-->
+<resources>
+
+    <!-- 侧栏 -->
+    <string name="side_page_files">文件</string>
+
+    <!-- 会话文件页 -->
+    <string name="session_files_filter_all">全部</string>
+    <string name="session_files_filter_delivered">交付</string>
+    <string name="session_files_filter_modified">修改</string>
+    <string name="session_files_filter_history">预览历史</string>
+    <string name="session_files_outputs_title">本会话产出</string>
+    <string name="session_files_history_title">预览历史</string>
+    <string name="session_files_delivered_badge">已交付</string>
+    <string name="session_files_created">新建</string>
+    <string name="session_files_modified">已修改</string>
+    <string name="session_files_turn">第 %1$d 轮</string>
+    <string name="session_files_unknown_path">路径未知</string>
+    <string name="session_files_unavailable_preview">此类型无法预览</string>
+    <string name="session_files_workspace_changed">未提交</string>
+    <string name="session_files_workspace_count">工作区 %1$d 项未提交</string>
+    <string name="session_files_open_diff">查看 Diff</string>
+    <string name="session_files_cached">已缓存</string>
+    <string name="session_files_remove_history">从历史中移除</string>
+    <string name="session_files_clear">清空</string>
+    <string name="session_files_clear_title">清空预览历史？</string>
+    <string name="session_files_clear_body">只清除浏览足迹，这台手机上缓存的副本会保留。</string>
+    <string name="session_files_cancel">取消</string>
+    <string name="session_files_view_all">查看全部 %1$d 条预览记录</string>
+    <string name="session_files_empty_all">这个会话还没有产出文件或预览记录。</string>
+    <string name="session_files_empty_delivered">还没有交付文件。</string>
+    <string name="session_files_empty_modified">还没有修改过的文件。</string>
+    <string name="session_files_empty_history">还没有预览记录。</string>
+    <string name="session_files_locked_title">文件预览未解锁</string>
+    <string name="session_files_locked_body">预览电脑上的文件需要付费账户、局域网连接或自建中继。文件列表仍可在这里查看。</string>
+
+    <!-- 文件预览新增 -->
+    <string name="file_preview_wrap_toggle">切换自动换行</string>
+    <string name="file_preview_wrap_on">自动换行已开</string>
+    <string name="file_preview_wrap_off">自动换行已关</string>
+    <string name="file_preview_open_diff">在 Diff 阅读器中查看此文件</string>
+    <string name="file_preview_pdf_total">共 %1$d 页</string>
+    <string name="file_preview_pdf_pager">第 %1$d / %2$d 页</string>
+    <string name="file_preview_pdf_prev">上一页</string>
+    <string name="file_preview_pdf_next">下一页</string>
+    <string name="file_preview_pdf_page_loading">正在渲染第 %1$d 页…</string>
+    <string name="file_preview_pdf_loaded_pages">已加载 %1$d / %2$d 页</string>
+    <string name="file_preview_pdf_retry_page">重试第 %1$d 页</string>
+    <string name="file_preview_line_count">共 %1$d 行</string>
+
+    <!-- 会话信息新增 -->
+    <string name="session_info_host">主机</string>
+    <string name="session_info_device">设备</string>
+    <string name="session_info_session_id">会话 ID</string>
+    <string name="session_info_provenance">委派来源</string>
+    <string name="session_info_cache_hit">缓存命中 %1$d%%</string>
+    <string name="session_info_context_high">上下文已用 %1$d%%</string>
+    <string name="session_info_context_critical">上下文即将用尽（%1$d%%）</string>
+    <string name="session_info_copy_directory">复制目录</string>
+    <string name="session_info_copy_session_id">复制会话 ID</string>
+</resources>
