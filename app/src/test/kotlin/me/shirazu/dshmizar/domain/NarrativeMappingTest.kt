@@ -15,9 +15,9 @@ import org.junit.Test
  * Pure mapping from narrative segments and history into drawable rows.
  *
  * These cases pin the iOS parity rules that are invisible in a screenshot: a
- * segment lands under its own user bubble and before the answer, one segment is
- * never drawn by two turns or by the tail, a live empty answer hides the stale
- * history line, and a settled truncated prefix yields to the persisted reply.
+ * segment lands under its own user bubble and is interleaved with history,
+ * one segment is never drawn by two turns or by the tail, and only the paired
+ * history or narrative answer is suppressed.
  */
 class NarrativeMappingTest {
 
@@ -86,10 +86,13 @@ class NarrativeMappingTest {
         val seg = segment("seg-1", turn = 1, anchor = 12)
         val state = narrative(
             segments = listOf(seg),
-            answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, "叙事回答", final = true)),
+            answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, "修好了", final = true)),
         )
         val plan = NarrativeMapping.planTurn(
-            turn = turn(),
+            turn = turn(
+                prompts = listOf(message("seq-10", ConversationItem.Role.USER, "修复问题")),
+                steps = listOf(message("seq-20", ConversationItem.Role.ASSISTANT, "修好了")),
+            ),
             narrative = state,
             nextAnchorSeq = 50,
             claimsUnanchoredTail = true,
@@ -98,25 +101,27 @@ class NarrativeMappingTest {
         assertEquals(setOf("seg-1"), plan.ownedSegmentIds)
         assertEquals(2, plan.rows.size)
         assertTrue(plan.rows[0] is NarrativeTurnPlan.Row.Item)
-        assertEquals("u1", (plan.rows[0] as NarrativeTurnPlan.Row.Item).item.id)
+        assertEquals("seq-10", (plan.rows[0] as NarrativeTurnPlan.Row.Item).item.id)
         assertTrue(plan.rows[1] is NarrativeTurnPlan.Row.Segments)
         val segmentsRow = plan.rows[1] as NarrativeTurnPlan.Row.Segments
         assertEquals(listOf("seg-1"), segmentsRow.segments.map { it.segmentId })
-        assertEquals("叙事回答", segmentsRow.answers["seg-1"]?.text)
-        assertFalse("narrative answer replaces the history assistant line", plan.showsHistoryAnswer)
+        assertEquals("修好了", segmentsRow.answers["seg-1"]?.text)
+        assertFalse(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-20" })
     }
 
     @Test
     fun `a settled turn without a narrative answer falls back to the history reply`() {
         val plan = NarrativeMapping.planTurn(
-            turn = turn(),
+            turn = turn(
+                prompts = listOf(message("seq-10", ConversationItem.Role.USER, "修复问题")),
+                steps = listOf(message("seq-20", ConversationItem.Role.ASSISTANT, "修好了")),
+            ),
             narrative = narrative(segments = listOf(segment("seg-1", turn = 1, anchor = 12))),
             nextAnchorSeq = 50,
             claimsUnanchoredTail = true,
         )
-        assertTrue(plan.showsHistoryAnswer)
         assertEquals(
-            listOf("u1", "seg-1", "a1"),
+            listOf("seq-10", "seg-1", "seq-20"),
             plan.rows.map { row ->
                 when (row) {
                     is NarrativeTurnPlan.Row.Item -> row.item.id
@@ -128,36 +133,55 @@ class NarrativeMappingTest {
     }
 
     @Test
-    fun `a live empty answer hides history until its narrative text arrives`() {
+    fun `a live empty or streaming segment preserves earlier stage history`() {
         val live = segment(
-            "live",
+            "seg-1",
             turn = 1,
-            anchor = 12,
+            anchor = 160,
             phase = NarrativePhase.RUNNING,
             summary = null,
             endedAt = null,
         )
+        val first = segment("seg-0", turn = 1, anchor = 110)
+        val user = message("seq-100", ConversationItem.Role.USER, "修复问题")
+        val earlier = message("seq-150", ConversationItem.Role.ASSISTANT, "阶段一已完成")
         val beforeText = NarrativeMapping.planTurn(
-            turn = turn(endedAt = null, endSeq = null, reason = null),
-            narrative = narrative(segments = listOf(live)),
+            turn = turn(
+                prompts = listOf(user),
+                steps = listOf(earlier),
+                endedAt = null,
+                endSeq = null,
+                reason = null,
+            ),
+            narrative = narrative(segments = listOf(first, live)),
             nextAnchorSeq = null,
             claimsUnanchoredTail = true,
         )
-        assertFalse("a live monologue must not be painted as the answer", beforeText.showsHistoryAnswer)
-        assertFalse(beforeText.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "a1" })
+        assertTrue(beforeText.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-150" })
+        assertTrue(beforeText.isActive(waiting = false, turnIsRunning = false))
 
         val withText = NarrativeMapping.planTurn(
-            turn = turn(endedAt = null, endSeq = null, reason = null),
+            turn = turn(
+                prompts = listOf(user),
+                steps = listOf(
+                    earlier,
+                    message("seq-200", ConversationItem.Role.ASSISTANT, "正在写"),
+                ),
+                endedAt = null,
+                endSeq = null,
+                reason = null,
+            ),
             narrative = narrative(
-                segments = listOf(live),
-                answers = mapOf("live" to NarrativeAnswerState("live", 1, "正在写", final = false)),
+                segments = listOf(first, live),
+                answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, "正在写", final = false)),
             ),
             nextAnchorSeq = null,
             claimsUnanchoredTail = true,
         )
-        assertFalse(withText.showsHistoryAnswer)
-        val row = withText.rows.filterIsInstance<NarrativeTurnPlan.Row.Segments>().single()
-        assertEquals("正在写", row.answers["live"]?.text)
+        assertTrue(withText.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-150" })
+        assertFalse(withText.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-200" })
+        val row = withText.rows.filterIsInstance<NarrativeTurnPlan.Row.Segments>().last()
+        assertEquals("正在写", row.answers["seg-1"]?.text)
     }
 
     @Test
@@ -166,7 +190,10 @@ class NarrativeMappingTest {
         val truncated = "完整回答"
         val seg = segment("seg-1", turn = 1, anchor = 12)
         val plan = NarrativeMapping.planTurn(
-            turn = turn(steps = listOf(message("a1", ConversationItem.Role.ASSISTANT, history))),
+            turn = turn(
+                prompts = listOf(message("seq-10", ConversationItem.Role.USER, "修复问题")),
+                steps = listOf(message("seq-20", ConversationItem.Role.ASSISTANT, history)),
+            ),
             narrative = narrative(
                 segments = listOf(seg),
                 answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, truncated, final = true)),
@@ -174,13 +201,15 @@ class NarrativeMappingTest {
             nextAnchorSeq = 50,
             claimsUnanchoredTail = true,
         )
-        assertTrue(plan.showsHistoryAnswer)
         assertFalse(plan.shownAnswers.containsKey("seg-1"))
-        assertTrue(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "a1" })
+        assertTrue(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-20" })
 
         val realAnswer = "另一段完整回答"
         val normal = NarrativeMapping.planTurn(
-            turn = turn(steps = listOf(message("a1", ConversationItem.Role.ASSISTANT, history))),
+            turn = turn(
+                prompts = listOf(message("seq-10", ConversationItem.Role.USER, "修复问题")),
+                steps = listOf(message("seq-20", ConversationItem.Role.ASSISTANT, history)),
+            ),
             narrative = narrative(
                 segments = listOf(seg),
                 answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, realAnswer, final = true)),
@@ -188,17 +217,18 @@ class NarrativeMappingTest {
             nextAnchorSeq = 50,
             claimsUnanchoredTail = true,
         )
-        assertFalse(normal.showsHistoryAnswer)
         assertEquals(realAnswer, normal.shownAnswers["seg-1"]?.text)
-        assertFalse(normal.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "a1" })
+        assertFalse(normal.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-20" })
+        assertTrue(normal.shownAnswers.containsKey("seg-1"))
     }
 
     @Test
-    fun `a running turn with a final truncated prefix also yields to history`() {
+    fun `a running turn keeps its answer and hides only the matching history message`() {
         val history = "完整回答，包含更多内容"
         val plan = NarrativeMapping.planTurn(
             turn = turn(
-                steps = listOf(message("a1", ConversationItem.Role.ASSISTANT, history)),
+                prompts = listOf(message("seq-10", ConversationItem.Role.USER, "修复问题")),
+                steps = listOf(message("seq-20", ConversationItem.Role.ASSISTANT, history)),
                 endedAt = null,
                 endSeq = null,
                 reason = null,
@@ -212,8 +242,107 @@ class NarrativeMappingTest {
             nextAnchorSeq = null,
             claimsUnanchoredTail = true,
         )
-        assertTrue(plan.showsHistoryAnswer)
-        assertFalse(plan.shownAnswers.containsKey("seg-1"))
+        assertTrue(plan.shownAnswers.containsKey("seg-1"))
+        assertFalse(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-20" })
+    }
+
+    @Test
+    fun `a settled final stage replaces only its matching assistant message`() {
+        val plan = NarrativeMapping.planTurn(
+            turn = turn(
+                prompts = listOf(message("seq-100", ConversationItem.Role.USER, "继续")),
+                steps = listOf(
+                    message("seq-150", ConversationItem.Role.ASSISTANT, "阶段一已完成"),
+                    message("seq-200", ConversationItem.Role.ASSISTANT, "最终答复"),
+                ),
+            ),
+            narrative = narrative(
+                segments = listOf(
+                    segment("seg-0", turn = 1, anchor = 110),
+                    segment("seg-1", turn = 1, anchor = 160),
+                ),
+                answers = mapOf("seg-1" to NarrativeAnswerState("seg-1", 1, "最终答复", final = true)),
+            ),
+            nextAnchorSeq = null,
+            claimsUnanchoredTail = true,
+        )
+
+        assertTrue(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-150" })
+        assertFalse(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-200" })
+        assertEquals("最终答复", plan.shownAnswers["seg-1"]?.text)
+    }
+
+    @Test
+    fun `consecutive assistant messages deduplicate by exact row or joined body only`() {
+        val prompt = listOf(message("seq-100", ConversationItem.Role.USER, "继续"))
+        val firstMessage = message("seq-120", ConversationItem.Role.ASSISTANT, "旧阶段消息")
+        val secondMessage = message("seq-130", ConversationItem.Role.ASSISTANT, "第二条完整答复")
+        val segment = segment("seg-0", turn = 1, anchor = 110)
+        val exact = NarrativeMapping.planTurn(
+            turn = turn(prompts = prompt, steps = listOf(firstMessage, secondMessage)),
+            narrative = narrative(
+                segments = listOf(segment),
+                answers = mapOf("seg-0" to NarrativeAnswerState("seg-0", 1, "第二条完整答复", final = true)),
+            ),
+            nextAnchorSeq = null,
+            claimsUnanchoredTail = true,
+        )
+        assertTrue(exact.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-120" })
+        assertFalse(exact.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-130" })
+
+        val joined = NarrativeMapping.planTurn(
+            turn = turn(
+                prompts = prompt,
+                steps = listOf(
+                    message("seq-120", ConversationItem.Role.ASSISTANT, "第一段正文"),
+                    message("seq-130", ConversationItem.Role.ASSISTANT, "第二段正文"),
+                ),
+            ),
+            narrative = narrative(
+                segments = listOf(segment),
+                answers = mapOf(
+                    "seg-0" to NarrativeAnswerState("seg-0", 1, "第一段正文\n第二段正文", final = true),
+                ),
+            ),
+            nextAnchorSeq = null,
+            claimsUnanchoredTail = true,
+        )
+        assertFalse(joined.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-120" })
+        assertFalse(joined.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-130" })
+    }
+
+    @Test
+    fun `an opening answer still visible in history is removed from the later process row`() {
+        val plan = NarrativeMapping.planTurn(
+            turn = turn(
+                prompts = listOf(message("seq-100", ConversationItem.Role.USER, "检查")),
+                steps = listOf(
+                    message("seq-110", ConversationItem.Role.ASSISTANT, "  先看一下。  "),
+                    message("seq-180", ConversationItem.Role.ASSISTANT, "接下来处理。"),
+                ),
+                endSeq = null,
+                endedAt = null,
+                reason = null,
+            ),
+            narrative = narrative(
+                segments = listOf(
+                    segment(
+                        "seg-0",
+                        turn = 1,
+                        anchor = 120,
+                        phase = NarrativePhase.RUNNING,
+                        endedAt = null,
+                    ),
+                ),
+                answers = mapOf("seg-0" to NarrativeAnswerState("seg-0", 1, "先看一下。", final = false)),
+            ),
+            nextAnchorSeq = null,
+            claimsUnanchoredTail = true,
+        )
+
+        assertTrue(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-110" })
+        assertTrue(plan.rows.any { it is NarrativeTurnPlan.Row.Item && it.item.id == "seq-180" })
+        assertFalse(plan.shownAnswers.containsKey("seg-0"))
     }
 
     @Test

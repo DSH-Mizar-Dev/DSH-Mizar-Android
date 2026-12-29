@@ -18,10 +18,10 @@ internal data class NarrativeTurnPlan(
     val ownedSegments: List<TurnNarrativeSegment>,
     /** The answers left visible after truncated-prefix retirement. */
     val shownAnswers: Map<String, NarrativeAnswerState>,
-    /** Whether the persisted assistant message is the turn's answer. */
-    val showsHistoryAnswer: Boolean,
-    val historyAnswerText: String?,
 ) {
+    fun isActive(waiting: Boolean, turnIsRunning: Boolean): Boolean =
+        waiting || turnIsRunning || ownedSegments.any { it.isLive }
+
     sealed interface Row {
         data class Item(val item: ConversationItem, val assistant: Boolean = false) : Row
         data class Notice(val line: ConversationNoticeLine) : Row
@@ -163,34 +163,45 @@ internal object NarrativeMapping {
             .mapNotNull { segmentsById[it] }
             .sortedWith(TurnNarrativeSegment.READING_ORDER)
 
-        val historyAnswer = turn.steps.asReversed().firstNotNullOfOrNull { item ->
-            if (item is ConversationItem.Message &&
-                item.role == ConversationItem.Role.ASSISTANT &&
-                item.text.isNotBlank()
-            ) {
-                item.text
-            } else {
-                null
+        val assistantContentEntries = buildList {
+            for (row in layout.rows) {
+                when (row) {
+                    is NarrativeFlow.NarrativeTurnLayout.Row.Item -> {
+                        val item = entriesById[row.id]?.item ?: continue
+                        when {
+                            item is ConversationItem.Message && item.role == ConversationItem.Role.USER ->
+                                add(NarrativeFlow.AssistantContentEntry.User)
+
+                            item is ConversationItem.Message && item.role == ConversationItem.Role.ASSISTANT ->
+                                add(NarrativeFlow.AssistantContentEntry.Message(item.id, item.seq, item.text))
+                        }
+                    }
+
+                    is NarrativeFlow.NarrativeTurnLayout.Row.Narrative -> {
+                        for (segmentId in row.segmentIds) {
+                            val segment = segmentsById[segmentId] ?: continue
+                            add(
+                                NarrativeFlow.AssistantContentEntry.Segment(
+                                    segment = segment,
+                                    answerText = narrative?.answers?.get(segmentId)?.text,
+                                ),
+                            )
+                        }
+                    }
+                }
             }
         }
-        val defendsTruncated = turn.endSeq != null && !turn.isRunning && ownedSegments.none { it.isLive }
-        val shownAnswers = narrative?.answers.orEmpty().filterValues { answer ->
-            if (historyAnswer == null) return@filterValues true
-            val isPrefix = NarrativeFlow.isTruncatedPrefix(answer.text, historyAnswer)
-            !(isPrefix && (defendsTruncated || answer.final))
-        }
 
-        val streamingEmpty = ownedSegments.any { segment ->
-            segment.isLive && shownAnswers[segment.segmentId]?.text.isNullOrBlank()
-        }
-        val coversHistory = ownedSegments.any { segment ->
-            shownAnswers[segment.segmentId]?.text?.isNotBlank() == true
-        }
-        val showsHistoryAnswer = when {
-            ownedSegments.isEmpty() -> true
-            streamingEmpty -> false
-            else -> !coversHistory
-        }
+        val defendedTruncatedSegmentIds = ownedSegments
+            .filter { turn.endSeq != null && !turn.isRunning && !it.isLive }
+            .map { it.segmentId }
+            .toSet()
+        val visibility = NarrativeFlow.assistantContentVisibility(
+            entries = assistantContentEntries,
+            defendedTruncatedSegmentIds = defendedTruncatedSegmentIds,
+        )
+        val shownAnswers = narrative?.answers.orEmpty()
+            .filterKeys { it !in visibility.hiddenAnswerSegmentIds }
 
         val rows = mutableListOf<NarrativeTurnPlan.Row>()
         for (row in layout.rows) {
@@ -206,7 +217,7 @@ internal object NarrativeMapping {
                     val assistant = item is ConversationItem.Message &&
                         item.role == ConversationItem.Role.ASSISTANT
                     if (assistant) {
-                        if (showsHistoryAnswer) {
+                        if (item.id !in visibility.hiddenMessageIds) {
                             rows += NarrativeTurnPlan.Row.Item(item, assistant = true)
                         }
                     } else {
@@ -232,8 +243,6 @@ internal object NarrativeMapping {
             ownedSegmentIds = layout.ownedSegmentIds,
             ownedSegments = ownedSegments,
             shownAnswers = shownAnswers,
-            showsHistoryAnswer = showsHistoryAnswer,
-            historyAnswerText = historyAnswer,
         )
     }
 

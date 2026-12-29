@@ -556,8 +556,7 @@ private fun NarrativeTurnActions(
     onLoadDetail: (Int) -> Unit,
     onForkTurn: ((Long) -> Unit)?,
 ) {
-    val turnLive = plan.ownedSegments.any { it.isLive }
-    val active = waiting || turn.isRunning || turnLive
+    val active = plan.isActive(waiting = waiting, turnIsRunning = turn.isRunning)
     val neverStarted = !active && turn.turn == null && turn.endedAtMillis == null &&
         turn.steps.isEmpty() && turn.prompts.isNotEmpty()
     val prompt = (turn.prompts.firstOrNull() as? ConversationItem.Message)?.text

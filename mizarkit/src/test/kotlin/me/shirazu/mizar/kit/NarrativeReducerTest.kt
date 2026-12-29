@@ -369,6 +369,78 @@ class NarrativeReducerTest {
     }
 
     @Test
+    fun `assistant visibility keeps earlier stages and pairs a live answer only with its matching message`() {
+        val first = segment("seg-0", NarrativePhase.COMPLETED, turn = 1, anchor = 100)
+        val running = segment("seg-1", NarrativePhase.RUNNING, turn = 1, anchor = 160)
+        val noAnswer = NarrativeFlow.assistantContentVisibility(
+            entries = listOf(
+                NarrativeFlow.AssistantContentEntry.User,
+                NarrativeFlow.AssistantContentEntry.Segment(first, answerText = null),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-1", 150, "阶段一已完成"),
+                NarrativeFlow.AssistantContentEntry.Segment(running, answerText = null),
+            ),
+        )
+        assertTrue(noAnswer.hiddenMessageIds.isEmpty())
+        assertTrue(noAnswer.hiddenAnswerSegmentIds.isEmpty())
+
+        val streaming = NarrativeFlow.assistantContentVisibility(
+            entries = listOf(
+                NarrativeFlow.AssistantContentEntry.User,
+                NarrativeFlow.AssistantContentEntry.Segment(first, answerText = null),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-1", 150, "阶段一已完成"),
+                NarrativeFlow.AssistantContentEntry.Segment(running, answerText = "正在整理最终回复"),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-2", 200, "正在整理最终回复"),
+            ),
+        )
+        assertEquals(setOf("assistant-2"), streaming.hiddenMessageIds)
+        assertTrue(streaming.hiddenAnswerSegmentIds.isEmpty())
+    }
+
+    @Test
+    fun `assistant visibility matches one exact message in a run or all messages matching the joined answer`() {
+        val segment = segment("seg", NarrativePhase.COMPLETED, turn = 1, anchor = 100)
+        val exactSecond = NarrativeFlow.assistantContentVisibility(
+            entries = listOf(
+                NarrativeFlow.AssistantContentEntry.User,
+                NarrativeFlow.AssistantContentEntry.Segment(segment, "第二条完整答复"),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-1", 120, "阶段汇报"),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-2", 130, "第二条完整答复"),
+            ),
+        )
+        assertEquals(setOf("assistant-2"), exactSecond.hiddenMessageIds)
+        assertTrue(exactSecond.hiddenAnswerSegmentIds.isEmpty())
+
+        val joined = NarrativeFlow.assistantContentVisibility(
+            entries = listOf(
+                NarrativeFlow.AssistantContentEntry.User,
+                NarrativeFlow.AssistantContentEntry.Segment(segment, "第一段正文\n第二段正文"),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-3", 120, "第一段正文"),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-4", 130, "第二段正文"),
+            ),
+        )
+        assertEquals(setOf("assistant-3", "assistant-4"), joined.hiddenMessageIds)
+        assertTrue(joined.hiddenAnswerSegmentIds.isEmpty())
+    }
+
+    @Test
+    fun `assistant visibility hides an opening answer repeated below its tool`() {
+        val visibility = NarrativeFlow.assistantContentVisibility(
+            entries = listOf(
+                NarrativeFlow.AssistantContentEntry.User,
+                NarrativeFlow.AssistantContentEntry.Message("assistant-0", 110, "  先看一下。  "),
+                NarrativeFlow.AssistantContentEntry.Segment(
+                    segment("seg-0", NarrativePhase.RUNNING, turn = 1, anchor = 120),
+                    answerText = "先看一下。",
+                ),
+                NarrativeFlow.AssistantContentEntry.Message("assistant-1", 180, "接下来处理。"),
+            ),
+        )
+
+        assertTrue(visibility.hiddenMessageIds.isEmpty())
+        assertEquals(setOf("seg-0"), visibility.hiddenAnswerSegmentIds)
+    }
+
+    @Test
     fun `an old unanchored segment does not claim turn 45, and a live local pending row does`() {
         val turnStarted = 1_700_000_000_000L
         val turn6 = TurnNarrativeSegment(

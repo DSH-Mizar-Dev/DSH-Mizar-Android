@@ -220,6 +220,62 @@ class OpenCodeSeqTest {
         assertEquals(setOf("first", "second"), layout.ownedSegmentIds)
     }
 
+    @Test
+    fun `multiple narrative groups interleave with assistant messages and keep unique ids`() {
+        val layout = layout(
+            turn = 9,
+            orderSeq = 100,
+            items = listOf(
+                item("user", seq = 100, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.USER),
+                item("assistant-1", seq = 120, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.ASSISTANT),
+                item("assistant-2", seq = 140, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.ASSISTANT),
+            ),
+            segments = listOf(
+                segment("seg-0", turn = 9, anchor = 120),
+                segment("seg-1", turn = 9, anchor = 130),
+                segment("seg-2", turn = 9, anchor = 150),
+            ),
+            nextAnchorSeq = 200,
+        )
+
+        assertEquals(
+            listOf(
+                "item:user",
+                "narrative:seg-0",
+                "item:assistant-1",
+                "narrative:seg-1",
+                "item:assistant-2",
+                "narrative:seg-2",
+            ),
+            rowLabels(layout),
+        )
+        val narrativeIds = layout.rows
+            .filterIsInstance<NarrativeFlow.NarrativeTurnLayout.Row.Narrative>()
+            .map { it.id }
+        assertEquals(listOf("narrative-user", "narrative-user-seg-1", "narrative-user-seg-2"), narrativeIds)
+        assertEquals(narrativeIds.size, narrativeIds.toSet().size)
+    }
+
+    @Test
+    fun `assistant opening before a tool stays before its narrative segment`() {
+        val layout = layout(
+            turn = 10,
+            orderSeq = 100,
+            items = listOf(
+                item("user", seq = 100, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.USER),
+                item("assistant-0", seq = 110, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.ASSISTANT),
+                item("assistant-1", seq = 130, role = NarrativeFlow.NarrativeTurnLayoutItem.Role.ASSISTANT),
+            ),
+            segments = listOf(segment("seg-0", turn = 10, anchor = 120)),
+            nextAnchorSeq = 200,
+        )
+
+        assertEquals(
+            listOf("item:user", "item:assistant-0", "narrative:seg-0", "item:assistant-1"),
+            rowLabels(layout),
+        )
+    }
+
     private fun segment(id: String, turn: Int?, anchor: Long?): TurnNarrativeSegment =
         TurnNarrativeSegment(
             segmentId = id,

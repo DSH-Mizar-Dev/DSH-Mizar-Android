@@ -96,9 +96,99 @@ object NarrativeFlow {
         }
     }
 
+    sealed interface AssistantContentEntry {
+        data object User : AssistantContentEntry
+        data class Message(val id: String, val seq: Long?, val text: String) : AssistantContentEntry
+        data class Segment(val segment: TurnNarrativeSegment, val answerText: String?) : AssistantContentEntry
+    }
+
+    data class AssistantContentVisibility(
+        val hiddenMessageIds: Set<String>,
+        val hiddenAnswerSegmentIds: Set<String>,
+    )
+
+    /** Suppress only the history item replaced by a segment answer, never all history for a turn. */
+    fun assistantContentVisibility(
+        entries: List<AssistantContentEntry>,
+        defendedTruncatedSegmentIds: Set<String> = emptySet(),
+    ): AssistantContentVisibility {
+        val hiddenMessageIds = mutableSetOf<String>()
+        val hiddenAnswerSegmentIds = mutableSetOf<String>()
+
+        for ((index, entry) in entries.withIndex()) {
+            if (entry !is AssistantContentEntry.Segment) continue
+            val answerText = entry.answerText ?: continue
+            val answerTrimmed = answerText.trim()
+            if (answerTrimmed.isEmpty()) continue
+
+            val anchorSeq = entry.segment.anchorSeq
+            if (anchorSeq != null && entries.take(index).any { preceding ->
+                    preceding is AssistantContentEntry.Message &&
+                        preceding.seq != null &&
+                        preceding.seq < anchorSeq &&
+                        preceding.text.trim() == answerTrimmed
+                }
+            ) {
+                hiddenAnswerSegmentIds += entry.segment.segmentId
+                continue
+            }
+
+            val followingMessages = mutableListOf<AssistantContentEntry.Message>()
+            for (following in entries.drop(index + 1)) {
+                when (following) {
+                    AssistantContentEntry.User,
+                    is AssistantContentEntry.Segment,
+                    -> break
+
+                    is AssistantContentEntry.Message -> followingMessages += following
+                }
+            }
+            if (followingMessages.isEmpty()) continue
+
+            if (followingMessages.size == 1) {
+                val message = followingMessages.single()
+                if (entry.segment.segmentId in defendedTruncatedSegmentIds &&
+                    isTruncatedPrefix(answerText, message.text)
+                ) {
+                    hiddenAnswerSegmentIds += entry.segment.segmentId
+                } else {
+                    hiddenMessageIds += message.id
+                }
+                continue
+            }
+
+            val joined = followingMessages.joinToString("\n") { it.text }.trim()
+            if (answerTrimmed == joined) {
+                if (entry.segment.segmentId in defendedTruncatedSegmentIds &&
+                    isTruncatedPrefix(answerText, joined)
+                ) {
+                    hiddenAnswerSegmentIds += entry.segment.segmentId
+                } else {
+                    hiddenMessageIds += followingMessages.map { it.id }
+                }
+            } else {
+                val match = followingMessages.firstOrNull { it.text.trim() == answerTrimmed }
+                    ?: followingMessages.firstOrNull { isTruncatedPrefix(answerText, it.text) }
+                    ?: continue
+                if (entry.segment.segmentId in defendedTruncatedSegmentIds &&
+                    isTruncatedPrefix(answerText, match.text)
+                ) {
+                    hiddenAnswerSegmentIds += entry.segment.segmentId
+                } else {
+                    hiddenMessageIds += match.id
+                }
+            }
+        }
+
+        return AssistantContentVisibility(
+            hiddenMessageIds = hiddenMessageIds,
+            hiddenAnswerSegmentIds = hiddenAnswerSegmentIds,
+        )
+    }
+
     /**
-     * Place each process row under the user bubble it belongs to, and never after
-     * the answer.
+     * Interleave each prompt interval's process rows and conversation items by
+     * sequence, keeping each process row under the user bubble it belongs to.
      *
      * Turn numbers win over log positions. A segment whose turn differs is not this
      * turn's, even when a rounded `orderSeq` puts its anchor inside this turn's
@@ -108,8 +198,8 @@ object NarrativeFlow {
      * lower bound is the lesser of the turn start and that bubble's seq so a
      * TurnStart anchor is not left over.
      *
-     * Anything that belongs and was not placed under a bubble is inserted at the
-     * last user bubble's process slot, which is before that bubble's answer.
+     * Anything that belongs and was not placed under a bubble is absorbed into
+     * the final user interval.
      */
     fun layoutTurn(
         turnNumber: Int?,
@@ -137,82 +227,147 @@ object NarrativeFlow {
         val placed = HashSet<String>()
         val rows = mutableListOf<NarrativeTurnLayout.Row>()
 
-        fun take(matched: List<TurnNarrativeSegment>, id: String) {
+        fun appendNarrative(matched: List<TurnNarrativeSegment>, userId: String, groupIndex: Int): Int {
             val fresh = matched
                 .filter { placed.add(it.segmentId) }
                 .sortedWith(TurnNarrativeSegment.READING_ORDER)
-            if (fresh.isEmpty()) return
+            if (fresh.isEmpty()) return groupIndex
+            val id = if (groupIndex == 0) {
+                "narrative-$userId"
+            } else {
+                "narrative-$userId-${fresh.first().segmentId}"
+            }
             rows += NarrativeTurnLayout.Row.Narrative(id = id, segmentIds = fresh.map { it.segmentId })
+            return groupIndex + 1
         }
 
-        if (userIndexes.isEmpty() && !isNoticeOnly) {
-            take(owned, "narrative-leading")
-        }
-
-        var lastUserSlot: Int? = null
-        var lastUserId: String? = null
-        for (index in items.indices) {
-            val item = items[index]
-            when (item.role) {
-                NarrativeTurnLayoutItem.Role.USER -> {
-                    rows += NarrativeTurnLayout.Row.Item(item.id)
-                    val isFirst = index == userIndexes.firstOrNull()
-                    val isLast = index == userIndexes.lastOrNull()
-                    val matched = segments.filter { segment ->
-                        matchesUser(
-                            segment = segment,
-                            item = item,
-                            isFirst = isFirst,
-                            isLast = isLast,
-                            nextBoundary = nextUserBoundary(
-                                after = index,
-                                inItems = items,
-                                nextAnchorSeq = nextAnchorSeq,
-                            ),
-                            turnNumber = turnNumber,
-                            orderSeq = orderSeq,
-                            claimsUnanchoredTail = claimsUnanchoredTail,
-                            turnStartedAtMillis = turnStartedAtMillis,
-                        )
-                    }
-                    take(matched, "narrative-${item.id}")
-                    lastUserSlot = rows.size
-                    lastUserId = item.id
+        if (userIndexes.isEmpty()) {
+            if (!isNoticeOnly) {
+                val fresh = owned.filter { placed.add(it.segmentId) }.sortedWith(TurnNarrativeSegment.READING_ORDER)
+                if (fresh.isNotEmpty()) {
+                    rows += NarrativeTurnLayout.Row.Narrative(
+                        id = "narrative-leading",
+                        segmentIds = fresh.map { it.segmentId },
+                    )
                 }
-
-                NarrativeTurnLayoutItem.Role.ASSISTANT,
-                NarrativeTurnLayoutItem.Role.OTHER,
-                -> rows += NarrativeTurnLayout.Row.Item(item.id)
             }
+            rows += items.map { NarrativeTurnLayout.Row.Item(it.id) }
+            return NarrativeTurnLayout(rows = rows, ownedSegmentIds = owned.map { it.segmentId }.toSet())
         }
 
-        val slot = lastUserSlot
-        val userId = lastUserId
-        if (slot != null && userId != null) {
-            val leftovers = owned
-                .filter { it.segmentId !in placed }
+        val firstUserIndex = userIndexes.first()
+        rows += items.take(firstUserIndex).map { NarrativeTurnLayout.Row.Item(it.id) }
+
+        for ((userPosition, userIndex) in userIndexes.withIndex()) {
+            val user = items[userIndex]
+            val intervalEnd = userIndexes.getOrNull(userPosition + 1) ?: items.size
+            val isFirst = userPosition == 0
+            val isLast = userPosition == userIndexes.lastIndex
+            rows += NarrativeTurnLayout.Row.Item(user.id)
+
+            val intervalSegments = segments.filter { segment ->
+                matchesUser(
+                    segment = segment,
+                    item = user,
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    nextBoundary = nextUserBoundary(
+                        after = userIndex,
+                        inItems = items,
+                        nextAnchorSeq = nextAnchorSeq,
+                    ),
+                    turnNumber = turnNumber,
+                    orderSeq = orderSeq,
+                    claimsUnanchoredTail = claimsUnanchoredTail,
+                    turnStartedAtMillis = turnStartedAtMillis,
+                )
+            }.toMutableList()
+            if (isLast) {
+                intervalSegments += owned.filter { candidate ->
+                    intervalSegments.none { it.segmentId == candidate.segmentId }
+                }
+            }
+
+            val intervalItems = items.subList(userIndex + 1, intervalEnd)
+            val unanchoredAtStart = intervalSegments
+                .filter { it.anchorSeq == null && !(it.isLive && intervalItems.isNotEmpty()) }
                 .sortedWith(TurnNarrativeSegment.READING_ORDER)
-            if (leftovers.isNotEmpty()) {
-                val ids = leftovers.map { it.segmentId }
-                if (slot > 0) {
-                    val previous = rows[slot - 1]
-                    if (previous is NarrativeTurnLayout.Row.Narrative && previous.id == "narrative-$userId") {
-                        val existing = previous.segmentIds + ids
-                        val ordered = existing
-                            .mapNotNull { segmentId -> segments.firstOrNull { it.segmentId == segmentId } }
-                            .sortedWith(TurnNarrativeSegment.READING_ORDER)
-                            .map { it.segmentId }
-                        rows[slot - 1] = NarrativeTurnLayout.Row.Narrative(previous.id, ordered)
-                    } else {
-                        rows.add(slot, NarrativeTurnLayout.Row.Narrative("narrative-$userId", ids))
-                    }
-                } else {
-                    rows.add(slot, NarrativeTurnLayout.Row.Narrative("narrative-$userId", ids))
+            val unanchoredAtEnd = intervalSegments
+                .filter { it.anchorSeq == null && it.isLive && intervalItems.isNotEmpty() }
+                .sortedWith(TurnNarrativeSegment.READING_ORDER)
+
+            val ordered = mutableListOf<TurnTimelineEntry>()
+            ordered += unanchoredAtStart.mapIndexed { index, segment ->
+                TurnTimelineEntry(seq = null, order = index, content = TurnTimelineContent.Segment(segment))
+            }
+            ordered += intervalItems.withIndex()
+                .filter { it.value.seq == null }
+                .map { (index, item) ->
+                    TurnTimelineEntry(seq = null, order = index + 1, content = TurnTimelineContent.Item(item.id))
+                }
+            val sequenced = intervalItems.withIndex().mapNotNull { (index, item) ->
+                item.seq?.let { seq ->
+                    TurnTimelineEntry(seq = seq, order = index, content = TurnTimelineContent.Item(item.id))
+                }
+            }.toMutableList()
+            sequenced += intervalSegments.mapNotNull { segment ->
+                segment.anchorSeq?.let { anchor ->
+                    TurnTimelineEntry(seq = anchor, order = 0, content = TurnTimelineContent.Segment(segment))
                 }
             }
+            ordered += sequenced.sortedWith(::compareTimelineEntries)
+            ordered += unanchoredAtEnd.map { segment ->
+                TurnTimelineEntry(seq = null, order = Int.MAX_VALUE, content = TurnTimelineContent.Segment(segment))
+            }
+
+            var pendingSegments = mutableListOf<TurnNarrativeSegment>()
+            var narrativeGroupCount = 0
+            fun flushSegments() {
+                narrativeGroupCount = appendNarrative(pendingSegments, user.id, narrativeGroupCount)
+                pendingSegments = mutableListOf()
+            }
+            for (entry in ordered) {
+                when (val content = entry.content) {
+                    is TurnTimelineContent.Segment -> pendingSegments += content.segment
+                    is TurnTimelineContent.Item -> {
+                        flushSegments()
+                        rows += NarrativeTurnLayout.Row.Item(content.id)
+                    }
+                }
+            }
+            flushSegments()
         }
 
         return NarrativeTurnLayout(rows = rows, ownedSegmentIds = owned.map { it.segmentId }.toSet())
+    }
+
+    private sealed interface TurnTimelineContent {
+        data class Item(val id: String) : TurnTimelineContent
+        data class Segment(val segment: TurnNarrativeSegment) : TurnTimelineContent
+    }
+
+    private data class TurnTimelineEntry(
+        val seq: Long?,
+        val order: Int,
+        val content: TurnTimelineContent,
+    )
+
+    private fun compareTimelineEntries(left: TurnTimelineEntry, right: TurnTimelineEntry): Int {
+        val leftSeq = left.seq
+        val rightSeq = right.seq
+        if (leftSeq != null && rightSeq != null && leftSeq != rightSeq) {
+            return leftSeq.compareTo(rightSeq)
+        }
+        if (leftSeq != null && rightSeq == null) return -1
+        if (leftSeq == null && rightSeq != null) return 1
+        return when {
+            left.content is TurnTimelineContent.Segment && right.content is TurnTimelineContent.Item -> -1
+            left.content is TurnTimelineContent.Item && right.content is TurnTimelineContent.Segment -> 1
+            left.content is TurnTimelineContent.Segment && right.content is TurnTimelineContent.Segment ->
+                TurnNarrativeSegment.READING_ORDER.compare(left.content.segment, right.content.segment)
+
+            else -> left.order.compareTo(right.order)
+        }
     }
 
     /** Segments that belong between this prompt and the next one. */
