@@ -62,8 +62,8 @@ class AgentModelsTest {
         assertFalse(AgentEngine.OPENCODE.hasSurfaces)
         assertFalse(AgentEngine.GROK.hasSurfaces)
         assertFalse(AgentEngine.ANTIGRAVITY.hasSurfaces)
-        assertEquals("Antigravity CLI", AgentEngine.ANTIGRAVITY.productName)
-        assertEquals("AGY CLI", AgentEngine.ANTIGRAVITY.shortTitle)
+        assertEquals("Antigravity", AgentEngine.ANTIGRAVITY.productName)
+        assertEquals("AGY", AgentEngine.ANTIGRAVITY.shortTitle)
         assertEquals("OpenCode", AgentEngine.OPENCODE.productName)
         assertEquals("Grok", AgentEngine.GROK.productName)
         assertEquals("opencode", AgentEngine.OPENCODE.wireName)
@@ -95,7 +95,7 @@ class AgentModelsTest {
                 "Codex CLI",
                 "OpenCode",
                 "Grok",
-                "Antigravity CLI",
+                "Antigravity",
             ),
             AgentTarget.all.map { it.title },
         )
@@ -108,7 +108,7 @@ class AgentModelsTest {
                 "Codex CLI",
                 "OpenCode",
                 "Grok",
-                "AGY CLI",
+                "AGY",
             ),
             AgentTarget.all.map { it.shortTitle },
         )
@@ -209,7 +209,7 @@ class AgentModelsTest {
                 HostEngine(id = "codex", label = "Codex", connected = true),
                 HostEngine(id = "opencode", label = "OpenCode", connected = true),
                 HostEngine(id = "grok", label = "Grok", connected = false, detail = "not installed"),
-                HostEngine(id = "antigravity", label = "Antigravity CLI", connected = true),
+                HostEngine(id = "antigravity", label = "Antigravity", connected = true),
                 HostEngine(id = "future-agent", label = "Future", connected = true),
             ),
             engineWire = "opencode",

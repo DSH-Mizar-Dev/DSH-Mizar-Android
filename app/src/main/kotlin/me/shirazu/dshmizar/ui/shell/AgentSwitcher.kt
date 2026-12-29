@@ -51,7 +51,7 @@ import me.shirazu.dshmizar.ui.design.shapedClickable
  * The agent capsule and the window behind it.
  *
  * Ported from iOS `Views/AgentSwitcher.swift`. A desktop fronts DSH, Claude Code,
- * Codex, OpenCode, Grok and Antigravity CLI at once, and one connection is always
+ * Codex, OpenCode, Grok and Antigravity at once, and one connection is always
  * exactly one of the eight destinations -- there is no mixed list, because they
  * share no sessions and a prompt sent to the wrong agent is the failure this exists
  * to prevent.

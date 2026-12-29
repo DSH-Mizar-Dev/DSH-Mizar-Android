@@ -414,7 +414,7 @@ class RemoteDelegationPortalTest {
         assertEquals("Codex", RemoteDelegationPortal.engineTitle("CODEX"))
         assertEquals("OpenCode", RemoteDelegationPortal.engineTitle("opencode"))
         assertEquals("Grok", RemoteDelegationPortal.engineTitle("grok"))
-        assertEquals("Antigravity CLI", RemoteDelegationPortal.engineTitle(" antigravity "))
+        assertEquals("Antigravity", RemoteDelegationPortal.engineTitle(" antigravity "))
         assertEquals("Future Engine", RemoteDelegationPortal.engineTitle("Future Engine"))
         assertEquals("", RemoteDelegationPortal.engineTitle(""))
     }

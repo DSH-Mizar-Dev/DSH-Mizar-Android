@@ -8,7 +8,7 @@ import me.shirazu.mizar.kit.WorkspaceRow
 /**
  * Which agent on the computer this phone is talking to.
  *
- * A desktop fronts DSH, Claude Code, Codex, OpenCode, Grok and Antigravity CLI at
+ * A desktop fronts DSH, Claude Code, Codex, OpenCode, Grok and Antigravity at
  * the same time and they share nothing -- not sessions, not working directories,
  * not tool surfaces -- so "this computer's list" is really "this agent on this
  * computer". The choice travels in the connection: the host scopes `session.list`,
@@ -44,7 +44,7 @@ enum class AgentEngine(
     CODEX("codex", "Codex", "Codex"),
     OPENCODE("opencode", "OpenCode", "OpenCode"),
     GROK("grok", "Grok", "Grok"),
-    ANTIGRAVITY("antigravity", "Antigravity CLI", "AGY CLI"),
+    ANTIGRAVITY("antigravity", "Antigravity", "AGY"),
     ;
 
     /** The prefix a session id carries on a host that fronts several agents. */
@@ -127,7 +127,7 @@ data class AgentTarget(
         }
         AgentEngine.OPENCODE -> "OpenCode"
         AgentEngine.GROK -> "Grok"
-        AgentEngine.ANTIGRAVITY -> "Antigravity CLI"
+        AgentEngine.ANTIGRAVITY -> "Antigravity"
     }
 
     /** The short name a capsule can use. */
@@ -145,7 +145,7 @@ data class AgentTarget(
         }
         AgentEngine.OPENCODE -> "OpenCode"
         AgentEngine.GROK -> "Grok"
-        AgentEngine.ANTIGRAVITY -> "AGY CLI"
+        AgentEngine.ANTIGRAVITY -> "AGY"
     }
 
     /** Everything except DSH is still experimental. */

@@ -209,7 +209,7 @@ object RemoteDelegationPortal {
         "codex" to "Codex",
         "opencode" to "OpenCode",
         "grok" to "Grok",
-        "antigravity" to "Antigravity CLI",
+        "antigravity" to "Antigravity",
     )
 
     private fun displayName(destination: RemoteDelegationEndpoint): String {

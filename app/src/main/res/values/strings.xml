@@ -552,7 +552,7 @@
     <string name="shell_agent_online">Online</string>
     <string name="shell_agent_detail_opencode">OpenCode sessions on this computer</string>
     <string name="shell_agent_detail_grok">Grok Build conversations on this computer</string>
-    <string name="shell_agent_detail_antigravity">Antigravity CLI conversations on this computer</string>
+    <string name="shell_agent_detail_antigravity">Antigravity conversations on this computer</string>
     <!-- Narrative process rows, drawers, answers and conversation notices. -->
     <string name="narrative_understanding">Understanding your request…</string>
     <string name="narrative_waiting_approval">Waiting for your approval</string>

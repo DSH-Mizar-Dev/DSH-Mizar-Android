@@ -538,7 +538,7 @@
     <string name="shell_agent_online">在线</string>
     <string name="shell_agent_detail_opencode">这台电脑上的 OpenCode 会话</string>
     <string name="shell_agent_detail_grok">这台电脑上的 Grok Build 会话</string>
-    <string name="shell_agent_detail_antigravity">这台电脑上的 Antigravity CLI 会话</string>
+    <string name="shell_agent_detail_antigravity">这台电脑上的 Antigravity 会话</string>
     <!-- 叙事过程行、过程抽屉、正式回答与对话分隔线。 -->
     <string name="narrative_understanding">正在理解你的请求…</string>
     <string name="narrative_waiting_approval">正在等待你的确认</string>
