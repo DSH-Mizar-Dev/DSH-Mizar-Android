@@ -87,7 +87,8 @@ import me.shirazu.dshmizar.store.SentMediaBundle
 import me.shirazu.dshmizar.store.SentMediaItem
 import me.shirazu.dshmizar.store.SentMediaStore
 import me.shirazu.dshmizar.store.isAutoPlaceholderPrompt
-import me.shirazu.dshmizar.store.normalizePromptKey
+import me.shirazu.dshmizar.store.sentPromptKey
+import me.shirazu.dshmizar.store.stripHostFilePlaceholders
 import me.shirazu.dshmizar.ui.Format
 import me.shirazu.dshmizar.ui.MizarColors
 import me.shirazu.dshmizar.ui.design.ContinuousCornerShape
@@ -174,7 +175,7 @@ internal object SentMediaPresentation {
         val orderedIds = mutableListOf<String>()
         for (item in items) {
             if (item !is ConversationItem.Message || item.role != ConversationItem.Role.USER) continue
-            val key = normalizePromptKey(item.text)
+            val key = sentPromptKey(item.text)
             val seen = totals[key] ?: 0
             fromStart[item.id] = seen
             keysById[item.id] = key
@@ -399,7 +400,10 @@ private fun UserBubble(
         )
     }
     val local = bubbleModel as? SentMediaBubbleModel.Local
-    val hideText = local?.content?.hideText == true
+    val displayText = remember(text, bundle) {
+        if (bundle != null) stripHostFilePlaceholders(text) else text
+    }
+    val hideText = local?.content?.hideText == true || (bundle != null && displayText.isEmpty())
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(horizontalAlignment = Alignment.End) {
@@ -464,7 +468,7 @@ private fun UserBubble(
                         },
                 ) {
                     SelectionContainer {
-                        SentBubbleBody(text = text, tail = tail, onCopy = onCopy)
+                        SentBubbleBody(text = displayText, tail = tail, onCopy = onCopy)
                     }
                     DropdownMenu(
                         expanded = menuOpen,
@@ -475,7 +479,7 @@ private fun UserBubble(
                             leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
                             onClick = {
                                 menuOpen = false
-                                onCopy(text)
+                                onCopy(displayText)
                             },
                         )
                         DropdownMenuItem(
@@ -483,7 +487,7 @@ private fun UserBubble(
                             leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                             onClick = {
                                 menuOpen = false
-                                onEditPrompt(text)
+                                onEditPrompt(displayText)
                             },
                         )
                         DropdownMenuItem(
@@ -506,7 +510,7 @@ private fun UserBubble(
                                 menuOpen = false
                                 val send = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, text)
+                                    putExtra(Intent.EXTRA_TEXT, displayText)
                                 }
                                 runCatching {
                                     context.startActivity(

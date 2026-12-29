@@ -375,6 +375,39 @@ class SentMediaStoreTest {
     }
 
     @Test
+    fun `host file placeholder blocks still match the locally archived send`() {
+        assertEquals(
+            "e2e media send",
+            stripHostFilePlaceholders(
+                "e2e media send\n[File: e2e-doc.txt]\n/private/tmp/uploads/e2e-doc.txt",
+            ),
+        )
+        assertEquals(
+            "",
+            stripHostFilePlaceholders(
+                "[File: a.pdf]\n/Users/me/a.pdf\n[File: b.txt]\nC:\\tmp\\b.txt",
+            ),
+        )
+        assertEquals(
+            "keep my words",
+            stripHostFilePlaceholders("keep my words"),
+        )
+        val store = SentMediaStore(root)
+        val recorded = store.record(
+            sessionId = "s",
+            promptText = "e2e media send",
+            sourceFiles = listOf(
+                imageSource(name = "24.jpg"),
+                fileSource(name = "e2e-doc.txt", bytes = ByteArray(64) { 1 }),
+            ),
+            rawUserText = "e2e media send",
+        )!!
+        val transcriptText = "e2e media send\n[File: e2e-doc.txt]\n/private/tmp/uploads/e2e-doc.txt"
+        assertEquals(recorded.id, store.bundle("s", transcriptText)?.id)
+        assertEquals(recorded.id, store.bundle("s", "e2e media send")?.id)
+    }
+
+    @Test
     fun `placeholder recognition follows host summary grammar`() {
         assertTrue(isAutoPlaceholderPrompt("[Photo]"))
         assertTrue(isAutoPlaceholderPrompt("  [Photo]\n"))

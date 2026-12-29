@@ -165,6 +165,37 @@ fun normalizePromptKey(text: String): String =
     text.replace("\r\n", "\n").replace('\r', '\n').trim()
 
 /**
+ * Strip the `[File: name]` + host path blocks the desktop appends to a user
+ * message for each file attachment.
+ *
+ * The phone archives media under what the operator typed, while the transcript
+ * text carries the host's own fallback path parts (`[File: e2e-doc.txt]\n/tmp/...`).
+ * Without stripping those trailing blocks the local bubble can never find its
+ * own archived bytes after a file or mixed image+file send.
+ */
+fun stripHostFilePlaceholders(text: String): String {
+    val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    val lines = normalized.split('\n')
+    var end = lines.size
+    while (end >= 2) {
+        val header = lines[end - 2].trim()
+        val path = lines[end - 1].trim()
+        val isPlaceholder = header.startsWith("[File: ") && header.endsWith("]") &&
+            header.length > "[File: ]".length
+        val isHostPath = path.startsWith("/") ||
+            (path.length > 2 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+        if (!isPlaceholder || !isHostPath) break
+        end -= 2
+        while (end > 0 && lines[end - 1].isBlank()) end--
+    }
+    if (end == lines.size) return normalized
+    return lines.subList(0, end).joinToString("\n").trimEnd()
+}
+
+/** The key used to match a conversation user message with locally sent media. */
+fun sentPromptKey(text: String): String = normalizePromptKey(stripHostFilePlaceholders(text))
+
+/**
  * Whether [text] is the host's synthetic attachment-only placeholder.
  *
  * Accepts `[Photo]`, `[File]`, `[File: name]`, and the multi-line summaries the
@@ -508,7 +539,7 @@ class SentMediaStore(
 
     private fun bundlesLocked(sessionId: String, promptText: String): List<SentMediaBundle> {
         if (sessionId.isEmpty()) return emptyList()
-        val query = normalizePromptKey(promptText)
+        val query = sentPromptKey(promptText)
         return entries
             .filter { it.sessionId == sessionId && matchesPrompt(it, query) }
             .sortedBy { it.createdAt }
