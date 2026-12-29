@@ -471,6 +471,20 @@ class InterfaceTourTest {
     }
 
     @Test
+    fun `unrelated cleared blockers never leave phantom blockers behind`() {
+        val tour = coordinator()
+        tour.setBlocker(InterfaceTourBlocker.PICKER, false)
+        tour.setBlocker(InterfaceTourBlocker.SESSION_POPOVER, false)
+        assertTrue(tour.state.value.blockers.isEmpty())
+
+        tour.setBlocker(InterfaceTourBlocker.SETTINGS, true)
+        assertEquals(setOf(InterfaceTourBlocker.SETTINGS), tour.state.value.blockers)
+
+        tour.setBlocker(InterfaceTourBlocker.SETTINGS, false)
+        assertTrue(tour.state.value.blockers.isEmpty())
+    }
+
+    @Test
     fun `system back steps backwards and exits from the first step`() {
         val tour = coordinator()
         assertFalse(tour.handleBack())

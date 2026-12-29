@@ -460,11 +460,16 @@ class InterfaceTourCoordinator(
      * both reporting PICKER): each owns a token so closing one cannot clear another.
      */
     fun setBlockerOwned(reason: InterfaceTourBlocker, owner: Any, blocked: Boolean) {
-        val owners = blockerOwners.getOrPut(reason) { mutableSetOf() }
-        val changed = if (blocked) owners.add(owner) else owners.remove(owner)
+        val changed = if (blocked) {
+            blockerOwners.getOrPut(reason) { mutableSetOf() }.add(owner)
+        } else {
+            val owners = blockerOwners[reason] ?: return
+            val removed = owners.remove(owner)
+            if (owners.isEmpty()) blockerOwners.remove(reason)
+            removed
+        }
         if (!changed) return
-        if (owners.isEmpty()) blockerOwners.remove(reason)
-        val nextBlockers = blockerOwners.keys.toSet()
+        val nextBlockers = blockerOwners.filterValues { it.isNotEmpty() }.keys.toSet()
         val current = _state.value
         if (current.blockers == nextBlockers) return
         publish(current.copy(blockers = nextBlockers))
