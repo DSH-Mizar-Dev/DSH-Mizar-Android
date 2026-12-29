@@ -153,6 +153,7 @@ object SessionGrouping {
      * title for most sessions.
      */
     fun sessionTitle(session: SessionRow, titles: Map<String, String>): String {
+        session.title?.takeIf { it.isNotBlank() }?.let { return it }
         titles[session.sessionId]?.takeIf { it.isNotBlank() }?.let { return it }
         val directory = session.cwd?.takeIf { it.isNotEmpty() }?.let { lastComponent(it) }
         return if (directory == null) session.sessionId else "$directory · ${session.sessionId.take(8)}"

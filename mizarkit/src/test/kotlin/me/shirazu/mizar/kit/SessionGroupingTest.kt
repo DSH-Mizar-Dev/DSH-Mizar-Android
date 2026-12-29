@@ -282,6 +282,23 @@ class SessionGroupingTest {
     }
 
     @Test
+    fun `sessionTitle follows a live host title over a stale cached one`() {
+        val session = SessionRow(
+            sessionId = "abcdef1234567890",
+            updatedAt = 0.0,
+            running = false,
+            blank = false,
+            agentAvailable = true,
+            cwd = "/Users/you/projects/demo",
+            title = "Fresh projection title",
+        )
+        assertEquals(
+            "Fresh projection title",
+            SessionGrouping.sessionTitle(session, mapOf("abcdef1234567890" to "Old cached title")),
+        )
+    }
+
+    @Test
     fun `sessionTitle falls back to the directory and a short id`() {
         // The host reports no title for most sessions, and a bare session id is not
         // something anybody recognises.

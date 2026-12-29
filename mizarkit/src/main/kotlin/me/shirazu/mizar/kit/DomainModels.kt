@@ -171,6 +171,8 @@ data class SessionRow(
     val cwd: String? = null,
     val parentSessionId: String? = null,
     val origin: String? = null,
+    /** The row's current title, when the host includes it in `session.list`. */
+    val title: String? = null,
 ) {
     /** Epoch milliseconds, for formatting. */
     val updatedMillis: Long get() = updatedAt.toLong()

@@ -211,7 +211,8 @@ internal object SessionInfoProjection {
                 ?: workspaceGroup?.title?.takeIf { it.isNotBlank() },
             directory = cwd ?: workspaceRow?.path?.takeIf { it.isNotBlank() }
                 ?: workspaceGroup?.path?.takeIf { it.isNotBlank() },
-            title = titles[sessionId]?.takeIf { it.isNotBlank() }
+            title = row?.title?.takeIf { it.isNotBlank() }
+                ?: titles[sessionId]?.takeIf { it.isNotBlank() }
                 ?: stats?.title?.takeIf { it.isNotBlank() },
             model = modelLabel(selection, modelCatalog) ?: selection?.model?.takeIf { it.isNotBlank() },
             agent = when {
