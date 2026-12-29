@@ -1315,7 +1315,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 code = code,
                 hostName = desktop.name,
                 protocolVersion = 1,
-                baseUrl = "$origin/r/$room/",
+                baseUrl = "$origin/r/$room",
             ),
             deviceName = deviceName,
         )
@@ -4229,8 +4229,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // The stream itself is the witness that a turn is running: a prompt that the
         // host has opened but the transcript has not caught up with yet has no
         // history row, and trusting the history alone drew it as already settled.
-        val streamRunning = !snapshot.finished &&
-            (snapshot.current != null || snapshot.blocks.isNotEmpty())
+        // An empty replay lands on IDLE, which is not a running turn.
+        val streamRunning = snapshot.isActive
         val running = streamRunning || last?.isRunning == true
         val view = snapshot.toUi(
             sessionId = selected,

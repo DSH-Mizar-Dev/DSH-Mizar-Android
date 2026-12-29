@@ -97,7 +97,17 @@ data class TurnStreamSnapshot(
     val truncated: Boolean = false,
     /** The text of the body the agent is still writing, for the typewriter. */
     val liveText: String = "",
-)
+) {
+    /**
+     * Whether the stream currently says work is in flight.
+     *
+     * `IDLE` is what an empty replay lands on, and it is not a running turn:
+     * treating a non-null `current` as running kept a brand-new session on
+     * "DeepSeeking…" with a Stop button forever.
+     */
+    val isActive: Boolean
+        get() = !finished && current != null && current != SessionState.IDLE && current != SessionState.UNKNOWN
+}
 
 /**
  * The reducer: one turn's frames folded into drawable blocks.

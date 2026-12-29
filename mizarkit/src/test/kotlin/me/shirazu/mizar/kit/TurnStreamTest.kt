@@ -218,6 +218,19 @@ class TurnStreamTest {
         // The host's "no journal" answer says the stream stands at idle, interval 0.
         assertEquals(SessionState.IDLE, stream.current)
         assertEquals(0L, stream.currentInterval)
+        assertFalse(
+            stream.snapshot().isActive,
+            "an empty replay is idle, not a running turn",
+        )
+    }
+
+    @Test
+    fun `a live work snapshot is active while a terminal one is not`() {
+        val stream = TurnStream()
+        stream.apply(work(SessionState.THINKING, 1))
+        assertTrue(stream.snapshot().isActive)
+        stream.apply(work(SessionState.COMPLETED, 2))
+        assertFalse(stream.snapshot().isActive)
     }
 
     @Test

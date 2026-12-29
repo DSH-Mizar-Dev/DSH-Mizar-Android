@@ -173,7 +173,11 @@ object PairingUri {
             return null
         }
         if (parsed.host.isNullOrEmpty()) return null
-        return baseUrl + path
+        // A base URL may arrive with a trailing slash (the self-hosted pairing
+        // flow builds `/r/<room>/`). Appending `/mizar/v1/pair` to that produced
+        // `//mizar/...`, which a relay/nginx answers 404 — the same trailing-slash
+        // trap `relayWebSocketUrl` already trims.
+        return baseUrl.trimEnd('/') + path
     }
 
     /**

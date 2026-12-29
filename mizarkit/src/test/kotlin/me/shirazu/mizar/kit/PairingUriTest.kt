@@ -239,6 +239,24 @@ class PairingUriTest {
         assertNotNull(PairingUri.relayWebSocketUrl(baseUrl = baseUrl))
     }
 
+    @Test
+    fun `relay HTTP URL tolerates a trailing slash on the base`() {
+        // The self-hosted pairing flow used to build `/r/<room>/`; concatenating
+        // `/mizar/v1/pair` produced a double slash that the relay answered 404,
+        // so every self-hosted pairing attempt failed before reaching the host.
+        assertEquals(
+            "https://relay.example.com/r/ROOM/mizar/v1/pair",
+            PairingUri.relayHttpUrl(
+                baseUrl = "https://relay.example.com/r/ROOM/",
+                path = "/mizar/v1/pair",
+            ),
+        )
+        assertEquals(
+            "https://relay.example.com/mizar/v1/hello",
+            PairingUri.relayHttpUrl(baseUrl = "https://relay.example.com/", path = "/mizar/v1/hello"),
+        )
+    }
+
     // MARK: - Divergences from the Swift client
 
     @Test
