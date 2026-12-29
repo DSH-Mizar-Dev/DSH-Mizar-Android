@@ -855,7 +855,17 @@ fun mergeTurns(cached: List<ConversationTurn>, fresh: List<ConversationTurn>): L
     for (turn in cached) byId[turn.id] = turn
     for (turn in fresh) {
         val known = byId[turn.id]
-        byId[turn.id] = if (known == null) turn else turn.merging(known)
+        byId[turn.id] = when {
+            known == null -> turn
+            // An offline-stash placeholder is not a copy of the host's turn: it
+            // is a negative-position reconstruction. Merging it with the real
+            // page would keep its negative startSeq/items, making the finished
+            // turn look synthetic to the very next stash pass — which then
+            // replaced the real turn (and its deliverables) with the placeholder.
+            known.isStashSynthetic() && !turn.isStashSynthetic() -> turn
+            !known.isStashSynthetic() && turn.isStashSynthetic() -> known
+            else -> turn.merging(known)
+        }
     }
     return collapseContinuations(
         // Reclaim first, drop second. A prompt recorded before its turn exists can
@@ -871,6 +881,16 @@ fun mergeTurns(cached: List<ConversationTurn>, fresh: List<ConversationTurn>): L
         withoutSilentTurns(reclaimStrandedPrompts(byId.values.sortedWith(ConversationTurn.PRECEDES))),
     )
 }
+
+/**
+ * Whether a turn was reconstructed from an offline stash replay rather than the
+ * host log. Such turns use negative sequence positions so a later authoritative
+ * page can replace them instead of duplicating them.
+ */
+fun ConversationTurn.isStashSynthetic(): Boolean =
+    (startSeq ?: 0) < 0 ||
+        (endSeq ?: 0) < 0 ||
+        items.any { (it.seq ?: 0) < 0 }
 
 /**
  * Drop turns that recorded nothing the operator can see.

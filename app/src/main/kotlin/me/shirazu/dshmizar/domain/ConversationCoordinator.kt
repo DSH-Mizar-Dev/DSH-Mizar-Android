@@ -24,6 +24,7 @@ import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonInt
 import me.shirazu.mizar.kit.jsonLong
 import me.shirazu.mizar.kit.get
+import me.shirazu.mizar.kit.isStashSynthetic
 import me.shirazu.mizar.kit.jsonString
 import me.shirazu.mizar.kit.mergeConversations
 import me.shirazu.mizar.kit.mergeTurns
@@ -331,7 +332,7 @@ internal class ConversationCoordinator(
         val storageKey = store.state.value.host?.storageKey ?: return
         val current = store.state.value
         val realItems = current.conversation.filterNot(::isStashSyntheticItem)
-        val realTurns = current.turns.filterNot(::isStashSyntheticTurn)
+        val realTurns = current.turns.filterNot(ConversationTurn::isStashSynthetic)
         val existingTurns = realTurns.mapNotNull { it.turn }.toSet()
         val projection = stashProjection(storageKey, sessionId, existingTurns) ?: return
         val restoredItems = Conversation.items(projection.page)
@@ -351,11 +352,6 @@ internal class ConversationCoordinator(
 
     private fun isStashSyntheticItem(item: ConversationItem): Boolean =
         item.id.startsWith("stash-process-") || (item.seq ?: 0) < 0
-
-    private fun isStashSyntheticTurn(turn: ConversationTurn): Boolean =
-        (turn.startSeq ?: 0) < 0 ||
-            (turn.endSeq ?: 0) < 0 ||
-            turn.items.any { (it.seq ?: 0) < 0 }
 
     /**
      * Fold one page of records into the transcript.

@@ -128,7 +128,44 @@ class ConversationTest {
      * can read, so the projection folds them; the pairing key is the host's own
      * `callId`, which is the only thing that survives both records.
      */
-    @Test
+        @Test
+    fun `a real page replaces a stash placeholder instead of merging into it`() {
+        val prompt = ConversationItem.Message("p1", ConversationItem.Role.USER, "hi", 10)
+        val stash = ConversationTurn(
+            turn = 1,
+            prompts = listOf(prompt),
+            steps = emptyList(),
+            startedAtMillis = 1000,
+            endedAtMillis = 1100,
+            endedReason = "completed",
+            startSeq = -2_000_000_000,
+            endSeq = -1_999_999_998,
+        )
+        val real = ConversationTurn(
+            turn = 1,
+            prompts = listOf(prompt),
+            steps = emptyList(),
+            startedAtMillis = 1000,
+            endedAtMillis = 1100,
+            endedReason = "completed",
+            startSeq = 1,
+            endSeq = 3,
+            deliverables = listOf(DeliveredFile("docs/report.pdf", "PDF report")),
+        )
+
+        val merged = mergeTurns(listOf(stash), listOf(real)).single()
+        assertFalse(merged.isStashSynthetic())
+        assertEquals(1L, merged.startSeq)
+        assertEquals(listOf("docs/report.pdf"), merged.deliverables.map { it.path })
+
+        // And the reverse order — the placeholder arriving after the real page —
+        // keeps the real turn too.
+        val mergedAgain = mergeTurns(listOf(real), listOf(stash)).single()
+        assertFalse(mergedAgain.isStashSynthetic())
+        assertEquals(listOf("docs/report.pdf"), mergedAgain.deliverables.map { it.path })
+    }
+
+@Test
     fun `tool calls are paired with their results`() {
         val turns = turnsOf(
             """
