@@ -17,7 +17,7 @@ import org.junit.Test
  * The important cases are the two that were reported as bugs on iOS: a list from
  * one agent showing another agent's folders, and a session whose id happens to
  * contain a colon being read as an extra agent and hidden from every list. The
- * picker now spans six engines and eight destinations, and an unknown future
+ * picker now spans six engines and seven destinations, and an unknown future
  * engine must still be ignored rather than break the picker.
  */
 class AgentModelsTest {
@@ -55,13 +55,15 @@ class AgentModelsTest {
     }
 
     @Test
-    fun `only Claude and Codex split into GUI and CLI surfaces`() {
-        assertTrue(AgentEngine.CLAUDE.hasSurfaces)
+    fun `only Codex splits into GUI and CLI surfaces`() {
+        assertFalse(AgentEngine.CLAUDE.hasSurfaces)
         assertTrue(AgentEngine.CODEX.hasSurfaces)
         assertFalse(AgentEngine.DSH.hasSurfaces)
         assertFalse(AgentEngine.OPENCODE.hasSurfaces)
         assertFalse(AgentEngine.GROK.hasSurfaces)
         assertFalse(AgentEngine.ANTIGRAVITY.hasSurfaces)
+        assertEquals("Claude Code", AgentEngine.CLAUDE.productName)
+        assertEquals("Claude", AgentEngine.CLAUDE.shortTitle)
         assertEquals("Antigravity", AgentEngine.ANTIGRAVITY.productName)
         assertEquals("AGY", AgentEngine.ANTIGRAVITY.shortTitle)
         assertEquals("OpenCode", AgentEngine.OPENCODE.productName)
@@ -72,12 +74,11 @@ class AgentModelsTest {
     }
 
     @Test
-    fun `the eight destinations keep their ids, names and order`() {
+    fun `the seven destinations keep their ids, names and order`() {
         assertEquals(
             listOf(
                 "dsh",
-                "claude-gui",
-                "claude-cli",
+                "claude",
                 "codex-gui",
                 "codex-cli",
                 "opencode",
@@ -89,8 +90,7 @@ class AgentModelsTest {
         assertEquals(
             listOf(
                 "DSH",
-                "CC GUI",
-                "CC CLI",
+                "Claude Code",
                 "Codex GUI",
                 "Codex CLI",
                 "OpenCode",
@@ -102,8 +102,7 @@ class AgentModelsTest {
         assertEquals(
             listOf(
                 "DSH",
-                "CC GUI",
-                "CC CLI",
+                "Claude",
                 "Codex GUI",
                 "Codex CLI",
                 "OpenCode",
@@ -113,13 +112,19 @@ class AgentModelsTest {
             AgentTarget.all.map { it.shortTitle },
         )
         assertEquals(
-            listOf(AgentEngine.DSH, AgentEngine.OPENCODE, AgentEngine.GROK, AgentEngine.ANTIGRAVITY),
+            listOf(
+                AgentEngine.DSH,
+                AgentEngine.CLAUDE,
+                AgentEngine.OPENCODE,
+                AgentEngine.GROK,
+                AgentEngine.ANTIGRAVITY,
+            ),
             AgentTarget.all.filter { it.surface == null }.map { it.engine },
         )
-        assertEquals(8, AgentTarget.all.size)
+        assertEquals(7, AgentTarget.all.size)
         assertFalse(AgentTarget.all[0].isExperimental)
         assertTrue(AgentTarget.all[1].isExperimental)
-        assertEquals(7, AgentTarget.all.count { it.isExperimental })
+        assertEquals(6, AgentTarget.all.count { it.isExperimental })
         assertTrue(AgentTarget.all.last().isExperimental)
     }
 
@@ -127,8 +132,12 @@ class AgentModelsTest {
     fun `a connection with no scope reads as DSH, and new engines never invent a surface`() {
         assertEquals(AgentTarget(AgentEngine.DSH), AgentTarget.forConnection(null))
         assertEquals(
-            AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI),
+            AgentTarget(AgentEngine.CLAUDE),
             AgentTarget.forConnection(AgentEngine.CLAUDE, null),
+        )
+        assertEquals(
+            AgentTarget(AgentEngine.CLAUDE),
+            AgentTarget.forConnection(AgentEngine.CLAUDE, AgentSurface.GUI),
         )
         assertEquals(
             AgentTarget(AgentEngine.CODEX, AgentSurface.GUI),
@@ -170,7 +179,7 @@ class AgentModelsTest {
         // available rather than as offline.
         assertTrue(AgentCatalog().isAvailable(codex))
         // The host fronts DSH only: Claude and the new engines are not on offer.
-        assertFalse(SampleAgents.singleAgent().isAvailable(AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI)))
+        assertFalse(SampleAgents.singleAgent().isAvailable(AgentTarget(AgentEngine.CLAUDE)))
         assertFalse(SampleAgents.singleAgent().isAvailable(AgentTarget(AgentEngine.OPENCODE)))
         assertFalse(SampleAgents.singleAgent().isAvailable(AgentTarget(AgentEngine.GROK)))
         assertFalse(SampleAgents.singleAgent().isAvailable(AgentTarget(AgentEngine.ANTIGRAVITY)))
@@ -178,10 +187,13 @@ class AgentModelsTest {
 
     @Test
     fun `the current destination is ticked, and only it`() {
-        val catalog = SampleAgents.claudeCli()
+        val catalog = AgentCatalog(
+            served = SampleAgents.threeAgents().served,
+            current = AgentTarget(AgentEngine.CLAUDE),
+        )
         val options = catalog.options()
-        assertEquals(8, options.size)
-        assertEquals(listOf("claude-cli"), options.filter { it.current }.map { it.target.id })
+        assertEquals(7, options.size)
+        assertEquals(listOf("claude"), options.filter { it.current }.map { it.target.id })
     }
 
     @Test
@@ -194,7 +206,7 @@ class AgentModelsTest {
             engineWire = "claude",
             surfaceWire = "gui",
         )
-        assertEquals(AgentTarget(AgentEngine.CLAUDE, AgentSurface.GUI), catalog.current)
+        assertEquals(AgentTarget(AgentEngine.CLAUDE), catalog.current)
         assertTrue(catalog.showsPicker)
         assertFalse(catalog.isAvailable(AgentTarget(AgentEngine.CODEX, AgentSurface.CLI)))
         assertFalse(catalog.isAvailable(AgentTarget(AgentEngine.OPENCODE)))
@@ -230,7 +242,7 @@ class AgentModelsTest {
         // OpenCode has no surface split: a stored GUI surface must not stick to it.
         assertEquals(AgentTarget(AgentEngine.OPENCODE), catalog.current)
         val options = catalog.options()
-        assertEquals(8, options.size)
+        assertEquals(7, options.size)
         assertEquals(listOf("opencode"), options.filter { it.current }.map { it.target.id })
         assertTrue(catalog.isAvailable(AgentTarget(AgentEngine.OPENCODE)))
         assertTrue(catalog.isAvailable(AgentTarget(AgentEngine.ANTIGRAVITY)))
@@ -266,10 +278,10 @@ class AgentModelsTest {
         // An unknown bound engine reads as the unscoped DSH fallback and an unknown
         // surface falls back to CLI, the same shape an old connection always had.
         assertEquals(AgentTarget(AgentEngine.DSH), catalog.current)
-        assertEquals(AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI), AgentTarget.forConnection(AgentEngine.CLAUDE, null))
+        assertEquals(AgentTarget(AgentEngine.CLAUDE), AgentTarget.forConnection(AgentEngine.CLAUDE, null))
         assertTrue(catalog.isAvailable(AgentTarget(AgentEngine.GROK)))
         assertFalse(catalog.isAvailable(AgentTarget(AgentEngine.CODEX, AgentSurface.CLI)))
-        assertEquals(8, catalog.options().size)
+        assertEquals(7, catalog.options().size)
     }
 
     @Test

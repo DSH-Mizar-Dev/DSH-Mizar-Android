@@ -52,7 +52,7 @@ import me.shirazu.dshmizar.ui.design.shapedClickable
  *
  * Ported from iOS `Views/AgentSwitcher.swift`. A desktop fronts DSH, Claude Code,
  * Codex, OpenCode, Grok and Antigravity at once, and one connection is always
- * exactly one of the eight destinations -- there is no mixed list, because they
+ * exactly one of the seven destinations -- there is no mixed list, because they
  * share no sessions and a prompt sent to the wrong agent is the failure this exists
  * to prevent.
  *
@@ -63,7 +63,7 @@ import me.shirazu.dshmizar.ui.design.shapedClickable
  * `AppViewModel`-backed values.
  */
 
-/** The picker's scrollable cap, so eight rows never grow past a comfortable window. */
+/** The picker's scrollable cap, so seven rows never grow past a comfortable window. */
 private val SwitcherMaxHeight = 340.dp
 
 /**
@@ -133,7 +133,7 @@ fun AgentCapsule(
  *
  * Mount inside an `AnchoredPopover` whose anchor is the capsule; the window is the
  * popover's own chrome, so this draws only the rows. It still bounds and scrolls
- * itself when placed in a shorter container, so all eight destinations stay
+ * itself when placed in a shorter container, so all seven destinations stay
  * reachable.
  */
 @Composable
@@ -285,11 +285,7 @@ private fun rowDetail(option: AgentOption): String {
 @Composable
 private fun agentDetail(target: AgentTarget): String = when (target.engine) {
     AgentEngine.DSH -> stringResource(R.string.shell_agent_detail_dsh)
-    AgentEngine.CLAUDE -> when (target.surface) {
-        AgentSurface.GUI -> stringResource(R.string.shell_agent_detail_claude_gui)
-        AgentSurface.CLI -> stringResource(R.string.shell_agent_detail_claude_cli)
-        null -> stringResource(R.string.shell_agent_detail_claude)
-    }
+    AgentEngine.CLAUDE -> stringResource(R.string.shell_agent_detail_claude)
     AgentEngine.CODEX -> when (target.surface) {
         AgentSurface.GUI -> stringResource(R.string.shell_agent_detail_codex_gui)
         AgentSurface.CLI -> stringResource(R.string.shell_agent_detail_codex_cli)

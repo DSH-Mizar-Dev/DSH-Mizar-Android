@@ -632,10 +632,10 @@ class SessionIntegrationTest {
 
         // Unknown wire engines cannot be routed; same-engine targets keep their surface.
         assertNull(DelegationRouting.agentTargetFor("unknown", null))
-        val cli = AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI)
-        assertEquals(cli, DelegationRouting.agentTargetFor("claude", cli))
+        val codexCli = AgentTarget(AgentEngine.CODEX, AgentSurface.CLI)
+        assertEquals(codexCli, DelegationRouting.agentTargetFor("codex", codexCli))
         assertEquals(
-            AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI),
+            AgentTarget(AgentEngine.CLAUDE),
             DelegationRouting.agentTargetFor("claude", AgentTarget(AgentEngine.DSH)),
         )
 

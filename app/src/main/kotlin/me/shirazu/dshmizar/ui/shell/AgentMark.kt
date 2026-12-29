@@ -24,8 +24,8 @@ import me.shirazu.dshmizar.ui.LocalMizarDark
  * is DeepSeek's whale, Claude is the sunburst, Codex is OpenAI's knot, OpenCode is
  * the tall squared O, Grok is the ring cut by a slash, and Antigravity is the
  * rising-apex chevron over its levitating base. A mark is per engine, not per
- * surface: CC GUI and CC CLI are both Claude, and the text label beside the mark
- * says which.
+ * surface: Codex GUI and Codex CLI share the same knot, and the text label
+ * beside the mark says which.
  *
  * Drawn as Compose vectors on a 24x24 viewport so one drawing serves every size.
  * The mark is decorative -- the row already carries the engine's name -- and is

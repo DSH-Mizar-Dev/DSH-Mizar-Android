@@ -13,7 +13,7 @@ import org.junit.Test
  * The Agent switch's single-flight ticket and its pure route, scope-confirmation
  * and failure/recovery decisions.
  *
- * Mirrors iOS `AgentSwitchCoordinatorTests`, plus the six-engine/eight-target and
+ * Mirrors iOS `AgentSwitchCoordinatorTests`, plus the six-engine/seven-target and
  * offline fallback cases the Android picker depends on.
  */
 class AgentSwitchPolicyTest {
@@ -49,7 +49,7 @@ class AgentSwitchPolicyTest {
     @Test
     fun `retry starts only after the previous ticket finished`() {
         val coordinator = AgentSwitchCoordinator()
-        val target = AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI)
+        val target = AgentTarget(AgentEngine.CLAUDE)
         val first = coordinator.begin(target)!!
         assertNull(coordinator.begin(target))
         assertTrue(coordinator.finish(first))
@@ -61,7 +61,7 @@ class AgentSwitchPolicyTest {
     }
 
     @Test
-    fun `single flight accepts all six engines and eight destinations`() {
+    fun `single flight accepts all six engines and seven destinations`() {
         for (target in AgentTarget.all) {
             val coordinator = AgentSwitchCoordinator()
             val ticket = coordinator.begin(target)
@@ -69,7 +69,7 @@ class AgentSwitchPolicyTest {
             assertEquals(target, coordinator.active?.target)
             assertTrue(coordinator.finish(ticket!!))
         }
-        assertEquals(8, AgentTarget.all.toSet().size)
+        assertEquals(7, AgentTarget.all.toSet().size)
     }
 
     @Test
@@ -184,7 +184,7 @@ class AgentSwitchPolicyTest {
     }
 
     @Test
-    fun `same engine surface shares the socket for claude and codex`() {
+    fun `same engine surface shares the socket`() {
         for (engine in listOf(AgentEngine.CLAUDE, AgentEngine.CODEX, AgentEngine.OPENCODE, AgentEngine.GROK, AgentEngine.ANTIGRAVITY)) {
             assertEquals(
                 "$engine",
@@ -199,7 +199,7 @@ class AgentSwitchPolicyTest {
                 ),
             )
         }
-        // Claude GUI -> CLI and Codex CLI -> GUI are the same check.
+        // Codex CLI -> GUI is the same check.
         assertEquals(
             AgentSwitchPolicy.Route.SAME_ENGINE_SURFACE,
             AgentSwitchPolicy.route(
@@ -368,8 +368,9 @@ class AgentSwitchPolicyTest {
     }
 
     @Test
-    fun `new engines never carry a surface and surface filtering follows source`() {
-        assertEquals(AgentSurface.GUI, AgentSwitchPolicy.storedSurface(AgentEngine.CLAUDE, AgentSurface.GUI))
+    fun `only Codex carries a surface and surface filtering follows source`() {
+        assertNull(AgentSwitchPolicy.storedSurface(AgentEngine.CLAUDE, AgentSurface.GUI))
+        assertNull(AgentSwitchPolicy.storedSurface(AgentEngine.CLAUDE, AgentSurface.CLI))
         assertEquals(AgentSurface.CLI, AgentSwitchPolicy.storedSurface(AgentEngine.CODEX, AgentSurface.CLI))
         assertNull(AgentSwitchPolicy.storedSurface(AgentEngine.OPENCODE, AgentSurface.GUI))
         assertNull(AgentSwitchPolicy.storedSurface(AgentEngine.GROK, AgentSurface.CLI))
@@ -378,6 +379,10 @@ class AgentSwitchPolicyTest {
 
         // An invented surface on a data class is stripped before it is trusted.
         assertEquals(openCode, AgentSwitchPolicy.normalized(openCode.copy(surface = AgentSurface.GUI)))
+        assertEquals(
+            AgentTarget(AgentEngine.CLAUDE),
+            AgentSwitchPolicy.normalized(AgentTarget(AgentEngine.CLAUDE, AgentSurface.GUI)),
+        )
         assertEquals(grok, AgentSwitchPolicy.normalized(grok.copy(surface = AgentSurface.CLI)))
         assertEquals(antigravity, AgentSwitchPolicy.normalized(antigravity.copy(surface = AgentSurface.GUI)))
         assertEquals(codexGui, AgentSwitchPolicy.normalized(codexGui))
@@ -386,6 +391,9 @@ class AgentSwitchPolicyTest {
         assertFalse(AgentSwitchPolicy.surfaceMatches(AgentEngine.CODEX, AgentSurface.GUI, null))
         assertFalse(AgentSwitchPolicy.surfaceMatches(AgentEngine.CODEX, AgentSurface.CLI, "codex_desktop"))
         assertTrue(AgentSwitchPolicy.surfaceMatches(AgentEngine.CODEX, AgentSurface.CLI, null))
+        // Claude Code is unified: a legacy surface never filters its rows.
+        assertTrue(AgentSwitchPolicy.surfaceMatches(AgentEngine.CLAUDE, AgentSurface.GUI, "claude_desktop"))
+        assertTrue(AgentSwitchPolicy.surfaceMatches(AgentEngine.CLAUDE, AgentSurface.CLI, null))
         // Engines without surfaces and unfiltered rows keep every session.
         assertTrue(AgentSwitchPolicy.surfaceMatches(AgentEngine.OPENCODE, null, "opencode_desktop"))
         assertTrue(AgentSwitchPolicy.surfaceMatches(AgentEngine.GROK, AgentSurface.GUI, null))

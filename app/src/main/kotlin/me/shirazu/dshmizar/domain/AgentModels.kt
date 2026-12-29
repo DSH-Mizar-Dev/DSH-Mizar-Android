@@ -19,7 +19,7 @@ import me.shirazu.mizar.kit.WorkspaceRow
  *
  * This is the Android counterpart of iOS `App/AgentEngine.swift` and
  * `MizarKit/WorkspaceCatalog.swift`'s `scoped` rule. It is pure Kotlin -- the wire
- * enums, the eight destinations, and the filter -- so the picker's behaviour has a
+ * enums, the seven destinations, and the filter -- so the picker's behaviour has a
  * test rather than a screenshot.
  *
  * The host's wire vocabulary (`agi-protocol`): engine ids `dsh`, `claude`, `codex`,
@@ -53,15 +53,15 @@ enum class AgentEngine(
     /**
      * Whether the phone draws two destinations for this engine.
      *
-     * Claude Code and Codex each write GUI transcripts and CLI conversations, so
-     * the picker offers both and the list filters on `SessionRow.source`. DSH,
-     * OpenCode, Grok and Antigravity have one surface; their target carries no
-     * surface at all, and the selection must not invent one.
+     * Codex writes GUI transcripts and CLI conversations, so the picker offers
+     * both and the list filters on `SessionRow.source`. DSH, Claude Code,
+     * OpenCode, Grok and Antigravity have one unified destination; their target
+     * carries no surface at all, and the selection must not invent one.
      */
     val hasSurfaces: Boolean
         get() = when (this) {
-            CLAUDE, CODEX -> true
-            DSH, OPENCODE, GROK, ANTIGRAVITY -> false
+            CODEX -> true
+            DSH, CLAUDE, OPENCODE, GROK, ANTIGRAVITY -> false
         }
 
     companion object {
@@ -102,24 +102,20 @@ enum class AgentSurface(val wireName: String) {
  *
  * The host scopes connections by engine, but a GUI transcript and a CLI
  * conversation are different things to open even when the same binary wrote both,
- * so the picker presents eight destinations. DSH, OpenCode, Grok and Antigravity
- * have no surface split.
+ * so the picker presents seven destinations. DSH, Claude Code, OpenCode, Grok
+ * and Antigravity have no surface split.
  */
 data class AgentTarget(
     val engine: AgentEngine,
     val surface: AgentSurface? = null,
 ) {
-    /** Stable id: `dsh`, `claude-gui`, `codex-cli`, `opencode`, `grok`, `antigravity`. */
+    /** Stable id: `dsh`, `claude`, `codex-cli`, `opencode`, `grok`, `antigravity`. */
     val id: String = surface?.let { "${engine.wireName}-${it.wireName}" } ?: engine.wireName
 
     /** The name a picker row draws. */
     val title: String = when (engine) {
         AgentEngine.DSH -> "DSH"
-        AgentEngine.CLAUDE -> when (surface) {
-            AgentSurface.GUI -> "CC GUI"
-            AgentSurface.CLI -> "CC CLI"
-            null -> "Claude Code"
-        }
+        AgentEngine.CLAUDE -> "Claude Code"
         AgentEngine.CODEX -> when (surface) {
             AgentSurface.GUI -> "Codex GUI"
             AgentSurface.CLI -> "Codex CLI"
@@ -133,11 +129,7 @@ data class AgentTarget(
     /** The short name a capsule can use. */
     val shortTitle: String = when (engine) {
         AgentEngine.DSH -> "DSH"
-        AgentEngine.CLAUDE -> when (surface) {
-            AgentSurface.GUI -> "CC GUI"
-            AgentSurface.CLI -> "CC CLI"
-            null -> "Claude"
-        }
+        AgentEngine.CLAUDE -> "Claude"
         AgentEngine.CODEX -> when (surface) {
             AgentSurface.GUI -> "Codex GUI"
             AgentSurface.CLI -> "Codex CLI"
@@ -152,11 +144,10 @@ data class AgentTarget(
     val isExperimental: Boolean = engine != AgentEngine.DSH
 
     companion object {
-        /** The eight destinations, always in the same order. */
+        /** The seven destinations, always in the same order. */
         val all: List<AgentTarget> = listOf(
             AgentTarget(AgentEngine.DSH),
-            AgentTarget(AgentEngine.CLAUDE, AgentSurface.GUI),
-            AgentTarget(AgentEngine.CLAUDE, AgentSurface.CLI),
+            AgentTarget(AgentEngine.CLAUDE),
             AgentTarget(AgentEngine.CODEX, AgentSurface.GUI),
             AgentTarget(AgentEngine.CODEX, AgentSurface.CLI),
             AgentTarget(AgentEngine.OPENCODE),
