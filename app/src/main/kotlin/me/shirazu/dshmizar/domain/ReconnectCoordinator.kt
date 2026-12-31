@@ -33,6 +33,11 @@ import me.shirazu.mizar.kit.PairedHost
  * The screen deliberately stays READY throughout: the operator may be reading a
  * conversation, and throwing them back to the list for a two-second blip is worse than
  * a banner that says what is happening.
+ * The delay schedule is `Backoff.persistent`, whose jitter/clamp rule now lives in
+ * Mizar-Core. Route ordering and the eight-attempt plan exposed by
+ * `CoreHandle.reconnectRoutes/reconnectAttempts` stay shell-side until
+ * `MizarConnection` switches to the core link pump, because this coordinator's
+ * contract is an unbounded patient loop rather than one route attempt.
  */
 internal class ReconnectCoordinator(
     private val store: StateStore,

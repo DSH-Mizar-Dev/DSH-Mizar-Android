@@ -21,9 +21,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.serializer
+import me.shirazu.mizar.kit.core.parseCoreObject
+import me.shirazu.mizar.kit.core.withCore
 import java.util.UUID
 
 /** How many state frames one connection keeps for a slow collector. */
@@ -98,7 +101,8 @@ class MizarConnection(
         val endpoint: Endpoint?
             get() = when {
                 !authority.isNullOrBlank() -> Endpoint.Direct(authority)
-                !baseUrl.isNullOrBlank() && PairingUri.isUsableBaseUrl(baseUrl) -> Endpoint.Relay(baseUrl)
+                !baseUrl.isNullOrBlank() &&
+                    withCore { core -> core.pairingIsUsableBaseUrl(baseUrl) } -> Endpoint.Relay(baseUrl)
                 else -> null
             }
     }
@@ -420,7 +424,7 @@ class MizarConnection(
      *   normal answer rather than a failure.
      */
     suspend fun streamSession(sessionId: String): SessionStreamResult? =
-        optionalCall("session.stream", buildJsonObject { put("sessionId", sessionId) })
+        optionalCall("session.stream", sessionPayload(sessionId))
 
     /**
      * `session.compact` — run the engine's own context-compaction mechanism.
@@ -428,7 +432,7 @@ class MizarConnection(
      * @returns the host's acknowledgement, or `null` when the host predates the method.
      */
     suspend fun compactSession(sessionId: String): CompactResult? =
-        optionalCall("session.compact", buildJsonObject { put("sessionId", sessionId) })
+        optionalCall("session.compact", sessionPayload(sessionId))
 
     /**
      * `session.fork` — branch the conversation at one completed turn boundary.
@@ -455,7 +459,7 @@ class MizarConnection(
     suspend fun sessionNarrative(sessionId: String): SessionNarrativeSnapshot? =
         optionalCall(
             "session.narrative",
-            buildJsonObject { put("sessionId", sessionId) },
+            sessionPayload(sessionId),
         )
 
     /** `usage.overview` — the home page's per-day work history, or `null` on an older host. */
@@ -480,14 +484,14 @@ class MizarConnection(
     suspend fun goalPlan(sessionId: String): SessionGoalPlanFrame? =
         optionalCall(
             "session.goalPlan",
-            buildJsonObject { put("sessionId", sessionId) },
+            sessionPayload(sessionId),
         )
 
     /** `session.workspaceGit` — the session directory's working-tree summary. */
     suspend fun workspaceGit(sessionId: String): SessionWorkspaceGitResult? =
         optionalCall(
             "session.workspaceGit",
-            buildJsonObject { put("sessionId", sessionId) },
+            sessionPayload(sessionId),
         )
 
     /**
@@ -498,7 +502,7 @@ class MizarConnection(
     suspend fun backgroundTasks(sessionId: String): SessionBackgroundTasksFrame? =
         optionalCall(
             "session.backgroundTasks",
-            buildJsonObject { put("sessionId", sessionId) },
+            sessionPayload(sessionId),
         )
 
     /**
@@ -510,7 +514,7 @@ class MizarConnection(
     suspend fun workspaceGitDetail(sessionId: String): SessionWorkspaceGitDetailResult? =
         optionalCall(
             "session.workspaceGitDetail",
-            buildJsonObject { put("sessionId", sessionId) },
+            sessionPayload(sessionId),
         )
 
     /**
@@ -809,6 +813,15 @@ class MizarConnection(
         _state.value = State.Failed(message)
         return MizarError(code, message)
     }
+
+    /**
+     * The `{"sessionId": ...}` payload shared by session-scoped calls. The core
+     * helper owns the key spelling and escaping; parsing it back gives the shell
+     * the JsonElement the transport serializes.
+     */
+    private fun sessionPayload(sessionId: String): JsonObject =
+        parseCoreObject(withCore { core -> core.sessionIdJson(sessionId) })
+            ?: buildJsonObject { put("sessionId", sessionId) }
 
     private fun Endpoint.describe(): String = when (this) {
         is Endpoint.Direct -> authority

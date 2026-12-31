@@ -25,7 +25,10 @@ internal interface MonitoredConnection {
     fun events(): Flow<ServerFrame>
 }
 
-/** The live socket, behind [MonitoredConnection]. */
+/** The live socket, behind [MonitoredConnection]. * Core's poll/watchdog rules are available for the link pump, but this monitor is
+ * tied to `MizarConnection.state` and `ServerFrame` events; moving the heartbeat
+ * to `CoreHandle.poll/takeEvent` waits for the same link-pump refactor.
+ */
 internal class SocketMonitor(private val socket: MizarConnection) : MonitoredConnection {
 
     override val state: StateFlow<MizarConnection.State> get() = socket.state

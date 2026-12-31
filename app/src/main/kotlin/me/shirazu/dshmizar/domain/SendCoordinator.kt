@@ -51,6 +51,10 @@ internal fun DraftAttachment.isArchivableSentMedia(): Boolean {
  * coordinators: "read the open conversation again", "drop the staged files", "take
  * the card down". Sending is not a peer of reading or of the lock-screen card; it is
  * a caller of both, and saying so keeps this object testable without building them.
+ * `CoreHandle.sendPrompt/sendAttachments` queue frames on the core link pump; they
+ * are not pure payload builders and require the core-owned open link. Until
+ * `MizarConnection` is rewired, this coordinator keeps the exact legacy payload
+ * shape (including `mode=steer` and frozen request/attachment ids) in the shell.
  */
 internal class SendCoordinator(
     private val store: StateStore,
