@@ -1,8 +1,10 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import me.shirazu.mizar.kit.core.MizarCore
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -96,7 +98,9 @@ class PairingClient(
         val url = requireUrl(authority, baseUrl, MIZAR_HELLO_PATH)
         val response = send(HttpRequest(method = "GET", url = url, headers = mapOf("accept" to "application/json")))
         if (response.status != 200) {
-            throw MizarError("HELLO_FAILED", describeStatus(response.status), retryable = response.status >= 500)
+            throw withCore { core ->
+                core.pairingHelloFailure(response.status.toLong())
+            }.toMizarError()
         }
         return try {
             WIRE_JSON.decodeFromString(HelloResponse.serializer(), response.body)
@@ -147,7 +151,11 @@ class PairingClient(
                 return PairingOutcome(pair(code, deviceName, deviceModel, route), route)
             } catch (error: Throwable) {
                 attempts += PairingFailure.Attempt(route, error)
-                if (!nothingAnswered(error)) throw PairingFailure(attempts, error)
+                val hostAnswered = !nothingAnswered(error)
+                val fallThrough = withCore { core ->
+                    core.pairingShouldFallThrough(hostAnswered)
+                }
+                if (!fallThrough) throw PairingFailure(attempts, error)
             }
         }
         // Nothing got through. The last error is the one to act on: with direct
@@ -163,10 +171,9 @@ class PairingClient(
         deviceModel: String? = null,
         route: PairingRoute,
     ): PairedHost {
-        val url = when (route) {
-            is PairingRoute.Direct -> PairingUri.httpUrl(route.authority, MIZAR_PAIR_PATH)
-            is PairingRoute.Relay -> PairingUri.relayHttpUrl(route.baseUrl, MIZAR_PAIR_PATH)
-        } ?: throw MizarError("BAD_AUTHORITY", "\"${route.address}\" is not an address this app can dial")
+        val routeInfo = route.toCoreInfo()
+        val url = withCore { core -> core.pairingRoutePairUrl(routeInfo) }
+            ?: throw withCore { core -> core.pairingRouteBadAuthorityError(routeInfo) }.toMizarError()
 
         val body = WIRE_JSON.encodeToString(
             PairRequest.serializer(),
@@ -189,7 +196,11 @@ class PairingClient(
             ),
         )
 
-        if (response.status != 200) throw pairFailure(response.status, response.body)
+        if (response.status != 200) {
+            throw withCore { core ->
+                core.pairingFailure(response.status.toLong(), response.body)
+            }.toMizarError()
+        }
 
         val parsed = try {
             WIRE_JSON.decodeFromString(PairResponse.serializer(), response.body)
@@ -211,10 +222,13 @@ class PairingClient(
     private fun nothingAnswered(error: Throwable): Boolean =
         error is IOException || (error is MizarError && error.code == "NETWORK")
 
-    private fun noRoute(authority: String?, baseUrl: String?): MizarError {
-        val described = authority?.takeIf { it.isNotBlank() } ?: baseUrl.orEmpty()
-        return MizarError("BAD_AUTHORITY", "\"$described\" is not an address this app can dial")
-    }
+    private fun noRoute(authority: String?, baseUrl: String?): MizarError = withCore { core ->
+        if (authority.isNullOrBlank() && baseUrl.isNullOrBlank()) {
+            core.pairingPlanEmptyError()
+        } else {
+            core.pairingSingleRouteError(authority, baseUrl)
+        }
+    }.toMizarError()
 
     private suspend fun send(request: HttpRequest): HttpResponse = try {
         transport.send(request)
@@ -239,41 +253,9 @@ class PairingClient(
         throw MizarError("BAD_AUTHORITY", "\"$described\" is not an address this app can dial")
     }
 
-    /**
-     * Turn a failed pairing into an explanation.
-     *
-     * Branching on the body's `error` code rather than the status: `410` is both
-     * "expired" and "unknown", and the host deliberately does not tell a client which
-     * of those a code it has never seen is.
-     */
-    private fun pairFailure(status: Int, body: String): MizarError {
-        val reported = try {
-            WIRE_JSON.decodeFromString(PairErrorBody.serializer(), body).error
-        } catch (_: Exception) {
-            null
-        }
-        val code = reported ?: "PAIRING_FAILED"
-        val message = when (code) {
-            "PAIRING_CODE_INVALID" -> "That pairing code is not right. Check the code shown on the host."
-            "PAIRING_CODE_EXPIRED" -> "That pairing code has expired. Generate a new one on the host."
-            "PAIRING_CODE_UNKNOWN" -> "That pairing code is no longer valid. Generate a new one on the host."
-            "RATE_LIMITED" -> "Too many attempts. Wait a moment and try again."
-            "MALFORMED_FRAME" -> "The host could not read the request. Check that the app is up to date."
-            else -> describeStatus(status)
-        }
-        return MizarError(code, message, retryable = code == "RATE_LIMITED" || status >= 500)
-    }
-
     /** What a status means, in words rather than digits. */
-    private fun describeStatus(status: Int): String = when (status) {
-        401 -> "The host refused the request."
-        403 -> "The host refused the request because it did not come from a trusted address."
-        404 -> "Nothing is listening at that address."
-        405 -> "The host does not accept that request."
-        410 -> "That pairing code is no longer valid. Generate a new one on the host."
-        413 -> "The request was too large."
-        429 -> "Too many attempts. Wait a moment and try again."
-        else -> "The host answered with status $status."
+    private fun describeStatus(status: Int): String = withCore { core ->
+        core.pairingDescribeStatus(status.toLong())
     }
 }
 

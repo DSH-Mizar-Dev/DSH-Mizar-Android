@@ -1,6 +1,7 @@
 package me.shirazu.mizar.kit.account
 
-import java.security.MessageDigest
+import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.MizarCore
 
 /**
  * Who a relayed request is from.
@@ -51,15 +52,5 @@ object AccountIdentity {
     }
 
     /** Lowercase hex SHA-256, as the relay expects it. */
-    fun sha256Hex(value: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        val out = StringBuilder(digest.size * 2)
-        for (byte in digest) {
-            val number = byte.toInt() and 0xff
-            out.append(HEX[number ushr 4]).append(HEX[number and 0x0f])
-        }
-        return out.toString()
-    }
-
-    private const val HEX = "0123456789abcdef"
+    fun sha256Hex(value: String): String = withCore { core -> core.stashSha256Hex(value) }
 }

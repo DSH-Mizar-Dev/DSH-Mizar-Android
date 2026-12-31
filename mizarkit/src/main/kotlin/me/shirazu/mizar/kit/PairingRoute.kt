@@ -1,18 +1,18 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.MizarCore
+import me.shirazu.mizar.kit.core.MizarCoreException
+import uniffi.mizar_ffi.MizarErrorInfo
+import uniffi.mizar_ffi.PairingRouteInfo
+
 /**
  * One way a pairing attempt can reach the computer.
  *
- * A plugin 0.8.5+ QR carries two addresses: `h`, the address the computer is
- * listening on, and `u`, the relay base URL the same room is reachable through.
- * Reading both and using one was the bug this type exists to prevent: a phone
- * that cannot reach the LAN address — cellular, a client-isolated Wi-Fi, a denied
- * local-network permission, an address that has gone stale — could never finish
- * first pairing, although the relay in the same code was answering.
- *
- * Each route carries its own leash. A dead LAN address allowed the relay's
- * twenty seconds leaves the operator looking at a pairing screen they have
- * already given up on before the fallback is tried.
+ * The plan ordering, per-route timeouts, dial URLs, descriptions and failure
+ * wording live in `Mizar-Core` (`pairing_routes`, `pairing_route_*`,
+ * `pairing_failure`, `pairing_describe_status`); the shell keeps the Kotlin
+ * model and the transport loop.
  */
 sealed interface PairingRoute {
 
@@ -24,13 +24,15 @@ sealed interface PairingRoute {
 
     /** Straight to `host:port` — the same Wi-Fi, or a tailnet. */
     data class Direct(val authority: String) : PairingRoute {
-        override val timeoutMillis: Long get() = DIRECT_TIMEOUT_MILLIS
+        override val timeoutMillis: Long
+            get() = withCore { core -> core.pairingRouteTimeoutSeconds(toCoreInfo()) * 1_000L }
         override val address: String get() = authority
     }
 
     /** Through a reverse tunnel; the room is part of the base URL. */
     data class Relay(val baseUrl: String) : PairingRoute {
-        override val timeoutMillis: Long get() = RELAY_TIMEOUT_MILLIS
+        override val timeoutMillis: Long
+            get() = withCore { core -> core.pairingRouteTimeoutSeconds(toCoreInfo()) * 1_000L }
         override val address: String get() = baseUrl
     }
 
@@ -48,12 +50,30 @@ sealed interface PairingRoute {
          * nobody else; the relay behind it because it is the route that still
          * works when the first one cannot.
          */
-        fun plan(authority: String?, baseUrl: String?): List<PairingRoute> = buildList {
-            authority?.takeIf { it.isNotBlank() }?.let { add(Direct(it)) }
-            baseUrl?.takeIf { it.isNotBlank() && PairingUri.isUsableBaseUrl(it) }?.let { add(Relay(it)) }
+        fun plan(authority: String?, baseUrl: String?): List<PairingRoute> {
+            val routed = withCore { core ->
+                core.pairingRoutes(
+                    authority = authority?.takeIf { it.isNotBlank() },
+                    baseUrl = baseUrl?.takeIf { it.isNotBlank() },
+                )
+            }
+            return routed.map { it.toPairingRoute() }
         }
     }
 }
+
+internal fun PairingRoute.toCoreInfo(): PairingRouteInfo = when (this) {
+    is PairingRoute.Direct -> PairingRouteInfo.Direct(authority)
+    is PairingRoute.Relay -> PairingRouteInfo.Relay(baseUrl)
+}
+
+internal fun PairingRouteInfo.toPairingRoute(): PairingRoute = when (this) {
+    is PairingRouteInfo.Direct -> PairingRoute.Direct(authority)
+    is PairingRouteInfo.Relay -> PairingRoute.Relay(baseUrl)
+}
+
+internal fun MizarErrorInfo.toMizarError(): MizarError =
+    MizarError(code = code, message = message, retryable = retryable)
 
 /** Which route answered, and the pairing it produced. */
 data class PairingOutcome(
@@ -89,7 +109,4 @@ class PairingFailure(
 
 /** How a route reads in a log line, e.g. `direct 10.0.0.5:19390`. */
 val PairingRoute.label: String
-    get() = when (this) {
-        is PairingRoute.Direct -> "direct $authority"
-        is PairingRoute.Relay -> "relay $baseUrl"
-    }
+    get() = withCore { core -> core.pairingRouteDescription(toCoreInfo()) }
