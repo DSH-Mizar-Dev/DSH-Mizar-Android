@@ -99,6 +99,8 @@ kotlin {
 }
 
 dependencies {
+    // JNA Android runtime for the UniFFI-generated Kotlin bindings.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation(project(":mizarkit"))
     // The local agent (experimental): the iOS local kernel's JS bundle on
     // QuickJS. The app gains the module's classes, assets and native libraries;

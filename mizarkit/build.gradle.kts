@@ -16,6 +16,8 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.okhttp)
     implementation(libs.bouncycastle.provider)
+    // UniFFI Kotlin bindings use JNA; the Android app ships the AAR natives.
+    compileOnly("net.java.dev.jna:jna:5.17.0")
 
     testImplementation(kotlin("test"))
     testImplementation(libs.junit.jupiter)
