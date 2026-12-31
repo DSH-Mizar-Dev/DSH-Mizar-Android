@@ -19,6 +19,11 @@ import me.shirazu.dshmizar.domain.appPreferences
  * omitted when nothing is muted, matching iOS `AppModel.swift:12775-12778` and the
  * host's additive field rule. Names are narrowed to the three the host accepts
  * (`approval`, `question`, `turn_end`).
+ *
+ * Kept wire-compatible with Android's legacy `platform=android` /
+ * `androidPushVersion` shape. `Mizar-Core.pushRegisterJson` serializes the iOS
+ * `PushRegister` shape (`deviceClass`, APNs environment, Live Activity fields,
+ * and hard-coded `platform=ios`), which the Android relay does not accept.
  */
 object PushRegistrationPayload {
     const val PLATFORM_ANDROID = "android"
