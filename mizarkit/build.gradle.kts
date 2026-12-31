@@ -15,7 +15,6 @@ dependencies {
     api(libs.kotlinx.serialization.json)
     api(libs.kotlinx.coroutines.core)
     api(libs.okhttp)
-    implementation(libs.bouncycastle.provider)
     // UniFFI Kotlin bindings use JNA; the Android app ships the AAR natives.
     compileOnly("net.java.dev.jna:jna:5.17.0")
 
@@ -23,10 +22,19 @@ dependencies {
     testImplementation(libs.junit.jupiter)
     testImplementation(libs.junit.jupiter.params)
     testRuntimeOnly(libs.junit.jupiter.engine)
+    // Host (macOS/Linux JVM) tests load the host cdylib through JNA. The Android
+    // app ships the AAR natives above; this runtime dependency is test-only.
+    testRuntimeOnly("net.java.dev.jna:jna:5.17.0")
 }
 
 tasks.test {
     useJUnitPlatform()
+    val hostLib = providers.gradleProperty("mizarCoreHostLib")
+        .orElse(providers.environmentVariable("MIZAR_CORE_HOST_LIB"))
+        .orNull
+    if (hostLib != null) {
+        systemProperty("jna.library.path", hostLib)
+    }
     systemProperty(
         "mizar.stash.vectors",
         rootProject.file("protocol/fixtures/stash/vectors.json").absolutePath,
