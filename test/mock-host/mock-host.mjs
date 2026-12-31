@@ -88,8 +88,10 @@
  *   POST /ctl/engines {"engines":[...]}                           replace engine catalog
  *   GET  /ctl/engines                                             current engines + capabilities
  *   POST /ctl/event   {"name":"session.changed","data":{...}}     push one event
+ *   POST /ctl/drop                                                close every live socket (reconnect tests)
+ *   POST /ctl/stash   {"bundles":[...]}                           serve these from the stash pull route
  *   POST /ctl/reset                                               forget pushed state
- *   GET  /health                                                 {"ok":true,...}
+ *   GET  /health                                                 {"ok":true,...,"rpc":{...}}
  *
  * With `--autoplay`, the legacy timeline in the fixtures plays once when a phone
  * connects; `--autoplay-narrative` plays the narrative timeline instead. Without
@@ -380,6 +382,16 @@ const state = {
   pending: structuredClone(fixtures.pending ?? { approvals: [], questions: [] }),
   messages: structuredClone(fixtures.messages),
   narratives: initialNarratives(),
+  archived: new Set(),
+  uploads: new Map(),
+  nextUpload: 1,
+  stash: { bundles: [] },
+  rpc: {},
+  connects: 0,
+  hellos: 0,
+  drops: 0,
+  stashPulls: 0,
+  stashAcks: 0,
   playTimer: null,
   playTimers: [],
   scriptPlaying: false,
@@ -595,7 +607,7 @@ function sessions(connection = null) {
         return connection.engine === 'dsh'
       })
     : resolved
-  return scoped.map((row) => ({
+  return scoped.filter((row) => !state.archived.has(row.sessionId)).map((row) => ({
     sessionId: row.sessionId,
     updatedAt: row.updatedAt,
     running: Boolean(row.running),
@@ -640,7 +652,7 @@ function messagesFor(sessionId) {
     const records = resolveTimestamps(structuredClone(state.messages.records))
     return {
       sessionId,
-      asOfSeq: fixture.asOfSeq ?? null,
+      asOfSeq: state.messages.asOfSeq ?? null,
       records,
       hasMore: Boolean(fixture.hasMore),
       ...(fixture.context ? { context: fixture.context } : {}),
@@ -927,6 +939,46 @@ function handleFrame(connection, { opcode, payload }) {
   }
 }
 
+/** Big integers in fixtures use a string marker the serializer restores as bare numbers. */
+function rawSeqValue(value) {
+  if (typeof value === 'string' && value.startsWith(RAW_INT_PREFIX) && value.endsWith(RAW_INT_SUFFIX)) {
+    return BigInt(value.slice(RAW_INT_PREFIX.length, -RAW_INT_SUFFIX.length))
+  }
+  return BigInt(value ?? 0)
+}
+
+function rawSeqToken(value) {
+  return `${RAW_INT_PREFIX}${value}${RAW_INT_SUFFIX}`
+}
+
+/** Record a prompt in the session's message page so the client's post-send re-read finds it. */
+function recordPrompt(sessionId, text) {
+  const promptText = typeof text === 'string' ? text : ''
+  if (!promptText) return
+  const now = Date.now()
+  const append = (page) => {
+    const records = page.records ?? (page.records = [])
+    let turn = 0
+    for (const record of records) {
+      const value = Number(record?.data?.turn)
+      if (Number.isFinite(value) && value > turn) turn = value
+    }
+    const next = rawSeqValue(page.asOfSeq) + 1n
+    const nextTurn = turn + 1
+    records.push({ type: 'turn/start', seq: rawSeqToken(next), time: now, data: { turn: nextTurn } })
+    records.push({
+      type: 'user/message',
+      seq: rawSeqToken(next + 1n),
+      time: now + 1,
+      data: { turn: nextTurn, source: { kind: 'user' }, message: { content: [{ type: 'text', text: promptText }] } },
+    })
+    page.asOfSeq = rawSeqToken(next + 1n)
+  }
+  if (sessionId === fixtures.messages?.sessionId) append(state.messages)
+  const entry = state.narratives.get(sessionId)
+  if (entry?.messages?.sessionId === sessionId) append(entry.messages)
+}
+
 /** Route one client JSON frame: the handshake, or one correlated method call. */
 function handleText(connection, text) {
   let frame
@@ -937,6 +989,7 @@ function handleText(connection, text) {
     return
   }
   if (frame.type === 'hello') {
+    state.hellos += 1
     const engine = frame.engine ?? fixtures.host.engine ?? null
     connection.engine = engine ?? null
     connection.locale = typeof frame.locale === 'string' ? frame.locale : null
@@ -945,6 +998,9 @@ function handleText(connection, text) {
     return
   }
   const id = frame.id ?? null
+  const method = String(frame.type ?? 'unknown')
+  state.rpc[method] = (state.rpc[method] ?? 0) + 1
+  log(`rpc ${method}`)
   const reply = answer(connection, frame)
   if (!reply) {
     sendText(connection, failure(id, 'NOT_IMPLEMENTED', `the mock host does not implement ${frame.type}`))
@@ -986,23 +1042,120 @@ function answer(connection, frame) {
       }
     case 'session.stream':
       return { ...fixtures.stream, sessionId: payload.sessionId ?? fixtures.stream?.sessionId }
-    case 'session.prompt':
+    case 'session.prompt': {
+      recordPrompt(payload.sessionId, payload.text)
+      const narrativeSession = narrativeFixtures?.sessionId ?? null
+      const playsNarrative = Boolean(args.autoplayNarrative) && narrativeSession !== null
+      const matchesTimeline =
+        !playsNarrative || payload.sessionId == null || payload.sessionId === narrativeSession
+      if (fixtures.autoplayOnPrompt && matchesTimeline) playTimeline({ onlyOnce: false })
+      return { accepted: true, requestId: randomUUID() }
+    }
     case 'session.create':
+      return { sessionId: fixtures.sessions?.[0]?.sessionId ?? 'mock-session-1', agentPreset: null }
     case 'session.cancel':
-      if (frame.type === 'session.prompt' && fixtures.autoplayOnPrompt) playTimeline({ onlyOnce: false })
-      return frame.type === 'session.create'
-        ? { sessionId: fixtures.sessions?.[0]?.sessionId ?? 'mock-session-1', agentPreset: null }
-        : { accepted: true, requestId: randomUUID() }
+      return { accepted: true, requestId: randomUUID() }
+    case 'session.archive':
+      state.archived.add(payload.sessionId)
+      return { archived: true }
     case 'interactions.pending':
       return pendingInteractions()
     case 'approval.answer':
+      state.pending.approvals = (state.pending.approvals ?? []).filter(
+        (item) => item.requestId !== payload.requestId,
+      )
+      return { accepted: true }
     case 'question.answer':
+      state.pending.questions = (state.pending.questions ?? []).filter(
+        (item) => item.callId !== payload.callId,
+      )
+      return { accepted: true }
     case 'push.presence':
     case 'push.unregister':
     case 'session.model.set':
     case 'session.permission.set':
     case 'session.rename':
       return { accepted: true }
+    case 'upload.capabilities':
+      return {
+        chunkBytes: 4,
+        imageBytes: 1048576,
+        fileBytes: 2097152,
+        promptBytes: 4194304,
+        attachments: 4,
+        images: 2,
+        expiresSeconds: 3600,
+        imageMediaTypes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+        sha256: true,
+      }
+    case 'upload.begin': {
+      const uploadId = `upload-${state.nextUpload++}`
+      const byteSize = Number(payload.byteSize ?? 0)
+      if (!(byteSize > 0) || typeof payload.kind !== 'string' || typeof payload.name !== 'string') return null
+      state.uploads.set(uploadId, {
+        kind: payload.kind,
+        name: payload.name,
+        mediaType: payload.mediaType ?? 'application/octet-stream',
+        byteSize,
+        chunks: [],
+      })
+      return { uploadId, chunkBytes: 4 }
+    }
+    case 'upload.chunk': {
+      const upload = state.uploads.get(payload.uploadId)
+      if (!upload) return null
+      const index = Number(payload.index ?? -1)
+      if (!Number.isInteger(index) || index !== upload.chunks.length) return null
+      const bytes = Buffer.from(String(payload.data ?? ''), 'base64')
+      upload.chunks.push(bytes)
+      return { received: index + 1 }
+    }
+    case 'upload.finish': {
+      const upload = state.uploads.get(payload.uploadId)
+      if (!upload) return null
+      const bytes = Buffer.concat(upload.chunks).length
+      if (bytes !== upload.byteSize) return null
+      return {
+        attachmentId: `att-${payload.uploadId}`,
+        kind: upload.kind,
+        name: upload.name,
+        mediaType: upload.mediaType,
+        byteSize: upload.byteSize,
+      }
+    }
+    case 'upload.abort':
+      state.uploads.delete(payload.uploadId)
+      return { aborted: true }
+    case 'session.workspaceGitDetail':
+      return {
+        sessionId: payload.sessionId,
+        detail: {
+          branch: 'main',
+          detached: false,
+          head: 'abc1234',
+          files: 1,
+          additions: 2,
+          deletions: 1,
+          truncated: false,
+          entries: [
+            { path: 'src/PairingUri.kt', status: 'modified', additions: 2, deletions: 1, isBinary: false },
+          ],
+        },
+      }
+    case 'session.workspaceGitDiff':
+      if (payload.path !== 'src/PairingUri.kt') return { sessionId: payload.sessionId, diff: null }
+      return {
+        sessionId: payload.sessionId,
+        diff: {
+          path: 'src/PairingUri.kt',
+          status: 'modified',
+          additions: 2,
+          deletions: 1,
+          isBinary: false,
+          truncated: false,
+          patch: '@@ -1,2 +1,2 @@\n-old value\n+new value\n',
+        },
+      }
     case 'host.info':
       return {
         hostId: fixtures.host.hostId,
@@ -1289,8 +1442,33 @@ const server = createServer(async (request, response) => {
         autoplay: args.autoplay,
         autoplayNarrative: args.autoplayNarrative,
         playing: state.scriptPlaying,
+        archived: [...state.archived],
+        rpc: state.rpc,
+        connects: state.connects,
+        hellos: state.hellos,
+        drops: state.drops,
+        stashPulls: state.stashPulls,
+        stashAcks: state.stashAcks,
         uptimeMs: Date.now() - state.createdAt,
       })
+      return
+    }
+
+    // A loopback stash relay. The phone's relay base URL carries `/r/<room>`, so
+    // both routes match on the suffix after that room segment.
+    if (request.method === 'GET' && url.pathname.endsWith('/stash/v1/pull')) {
+      state.stashPulls += 1
+      log(`stash.pull ${url.pathname}`)
+      json(response, 200, { bundles: state.stash.bundles })
+      return
+    }
+    if (request.method === 'POST' && url.pathname.endsWith('/stash/v1/ack')) {
+      const body = await readBody(request)
+      const ids = new Set(Array.isArray(body.bundleIds) ? body.bundleIds : [])
+      state.stash.bundles = state.stash.bundles.filter((bundle) => !ids.has(bundle.bundleId))
+      state.stashAcks += 1
+      log(`stash.ack ${url.pathname} (${ids.size} id(s))`)
+      json(response, 200, { ok: true })
       return
     }
 
@@ -1372,11 +1550,32 @@ const server = createServer(async (request, response) => {
       json(response, 200, { ok: true })
       return
     }
+    if (request.method === 'POST' && url.pathname === '/ctl/drop') {
+      const dropped = clients.size
+      for (const connection of [...clients]) {
+        connection.open = false
+        clients.delete(connection)
+        connection.socket.destroy()
+      }
+      state.drops += 1
+      log(`control: dropped ${dropped} client(s)`)
+      json(response, 200, { ok: true, dropped })
+      return
+    }
+    if (request.method === 'POST' && url.pathname === '/ctl/stash') {
+      const body = await readBody(request)
+      state.stash.bundles = structuredClone(Array.isArray(body.bundles) ? body.bundles : [])
+      json(response, 200, { ok: true, bundles: state.stash.bundles.length })
+      return
+    }
     if (request.method === 'POST' && url.pathname === '/ctl/reset') {
       stopTimeline()
       state.pending = structuredClone(fixtures.pending ?? { approvals: [], questions: [] })
       state.messages = structuredClone(fixtures.messages)
       state.narratives = initialNarratives()
+      state.archived.clear()
+      state.uploads.clear()
+      state.stash = { bundles: [] }
       engineCatalog.current = structuredClone(engineCatalog.defaults)
       state.autoplayed = false
       json(response, 200, { ok: true })
@@ -1396,6 +1595,7 @@ server.on('upgrade', (request, socket, head) => {
   const connection = acceptWebSocket(request, socket, head)
   if (!connection) return
   clients.add(connection)
+  state.connects += 1
   log(`client ${connection.id.slice(0, 8)} connected (${clients.size} total)`)
   // The real host greets a socket with its welcome as soon as it is accepted; the
   // phone reads before it writes, so an immediate welcome is the supported order.

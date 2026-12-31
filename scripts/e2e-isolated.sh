@@ -13,11 +13,16 @@
 #      modes run under the isolated HOME/MIZAR_DATA_DIR. The mock host selftest
 #      pairs, says hello over the WebSocket, calls session.list, pushes state
 #      frames and narrative updates/answers, and checks the control endpoints.
-#   2. Device pairing (default on when an emulator is available): boots one AVD,
-#      builds with `-PmizarAccountBase=http://10.0.2.2:<port>/account/v1`, installs
-#      the debug APK, launches it, sends the `mizar://pair` deep link and waits for
-#      the mock host log to record the pairing handshake. Set E2E_EMULATOR=0 to run
-#      only layer 1.
+#   2. Device end-to-end flow (default on when an emulator is available): boots
+#      one AVD, builds the debug and androidTest APKs with
+#      `-PmizarAccountBase=http://10.0.2.2:<port>/account/v1`, clears the app's
+#      data, installs both APKs and runs `IsolatedMockHostE2ETest` under
+#      instrumentation. The test drives the production client stack through
+#      sign-in, pair, connect, session list/open, prompt, narrative stream,
+#      approval/question, stop, files/preview/diff, upload + sent media,
+#      reconnect, archive, cache clear and stash pull/ACK. The script then checks
+#      the mock host log contains every protocol method and touched no production
+#      relay. Set E2E_EMULATOR=0 to run only layer 1.
 #
 # Serialization rule: the device layer refuses to start while another xcodebuild
 # or booted iOS simulator is active, and refuses to boot a second AVD. API 35 and
@@ -77,7 +82,7 @@ cleanup() {
     if [ -n "$booted_serial" ]; then
         adb -s "$booted_serial" emu kill >/dev/null 2>&1 || true
         for _ in $(seq 1 60); do
-            adb devices | grep -q "$booted_serial[[:space:]]*device" || break
+            adb devices | grep -q "^$booted_serial[[:space:]]" || break
             sleep 1
         done
     fi
@@ -112,6 +117,7 @@ account_pid=$!
 HOME="$tmp/home" MIZAR_DATA_DIR="$tmp/data" \
     node test/mock-host/mock-host.mjs --host 0.0.0.0 --port "$host_port" \
     --fixtures app/src/androidTest/assets/mock-host/fixtures.json \
+    --autoplay-narrative \
     >"$tmp/host.log" 2>&1 &
 host_pid=$!
 wait_for_http "$account_url/healthz" "account mock"
@@ -147,12 +153,14 @@ if ! "$ANDROID_HOME/emulator/emulator" -list-avds | grep -qx "$avd"; then
     fail "AVD $avd is not installed"
 fi
 
-if [ "${E2E_SKIP_GRADLE:-0}" != "1" ] || [ ! -f app/build/outputs/apk/debug/app-debug.apk ]; then
-    echo "== building debug APK against the local account mock"
-    ./gradlew --no-daemon --console=plain \
-        -PmizarAccountBase="http://10.0.2.2:$account_port/account/v1" \
-        :app:assembleDebug >"$tmp/gradle.log" 2>&1 \
-        || { tail -40 "$tmp/gradle.log" >&2; fail "assembleDebug failed"; }
+account_base_full="http://10.0.2.2:$account_port/account/v1"
+if [ "${E2E_SKIP_GRADLE:-0}" != "1" ] || [ ! -f app/build/outputs/apk/debug/app-debug.apk ] \
+    || [ ! -f app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk ]; then
+    echo "== building debug and androidTest APKs against the local account mock"
+    ./gradlew --no-daemon --no-parallel --console=plain \
+        -PmizarAccountBase="$account_base_full" \
+        :app:assembleDebug :app:assembleDebugAndroidTest >"$tmp/gradle.log" 2>&1 \
+        || { tail -60 "$tmp/gradle.log" >&2; fail "assembleDebug/assembleDebugAndroidTest failed"; }
 fi
 
 port="${serial#emulator-}"
@@ -171,36 +179,80 @@ done
 [ "$(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] \
     || fail "emulator did not finish booting"
 
-echo "== installing and launching"
+echo "== installing debug + androidTest APKs and clearing app data"
 adb -s "$serial" install -r app/build/outputs/apk/debug/app-debug.apk >"$tmp/install.log" 2>&1 \
-    || { cat "$tmp/install.log" >&2; fail "install failed"; }
-adb -s "$serial" shell am force-stop me.shirazu.dshmizar
-adb -s "$serial" shell monkey -p me.shirazu.dshmizar -c android.intent.category.LAUNCHER 1 \
-    >"$tmp/launch.log" 2>&1
+    || { cat "$tmp/install.log" >&2; fail "app install failed"; }
+adb -s "$serial" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+    >>"$tmp/install.log" 2>&1 \
+    || { cat "$tmp/install.log" >&2; fail "androidTest install failed"; }
+adb -s "$serial" shell pm clear me.shirazu.dshmizar >"$tmp/clear.log" 2>&1 \
+    || { cat "$tmp/clear.log" >&2; fail "could not clear app data"; }
 
-# Pair over the mock host's HTTP route. The account gate may keep the shell on
-# the sign-in screen, so this asserts the pairing handshake itself; the full
-# connect/narrative walkthrough above runs on the same protocol code.
-pair_link="mizar://pair?h=10.0.2.2:$host_port&c=MOCK-1234&n=Mock%20Studio&v=1"
-adb -s "$serial" shell am start -a android.intent.action.VIEW -d "'$pair_link'" me.shirazu.dshmizar \
-    >"$tmp/deeplink.log" 2>&1 || true
-
-for _ in $(seq 1 30); do
-    if grep -q 'paired a device' "$tmp/host.log"; then
-        break
-    fi
-    sleep 1
-done
-grep -q 'paired a device' "$tmp/host.log" \
-    || { tail -30 "$tmp/host.log" >&2; fail "the app did not reach the isolated mock host pairing route"; }
-if grep -Eq 'dshmizar(-1)?\.shirazu-nagisa\.com' "$tmp/host.log"; then
-    fail "mock host log mentions the production relay"
+echo "== running isolated device E2E instrumentation against loopback fixtures"
+instrument_log="$tmp/instrument.log"
+if ! adb -s "$serial" shell am instrument -w -r \
+    -e class me.shirazu.dshmizar.e2e.IsolatedMockHostE2ETest \
+    -e hostAuthority "10.0.2.2:$host_port" \
+    -e hostBaseUrl "http://10.0.2.2:$host_port" \
+    -e accountBase "$account_base_full" \
+    -e pairCode "MOCK-1234" \
+    me.shirazu.dshmizar.test/androidx.test.runner.AndroidJUnitRunner >"$instrument_log" 2>&1; then
+    tail -80 "$instrument_log" >&2
+    fail "instrumentation runner exited non-zero"
 fi
-echo "ok: device paired with isolated mock host $(grep -c 'paired a device' "$tmp/host.log") time(s)"
+if ! grep -q '^OK (1 test)' "$instrument_log" \
+    || grep -q '^FAILURES!!!' "$instrument_log" \
+    || grep -q 'INSTRUMENTATION_STATUS_CODE: -2' "$instrument_log" \
+    || grep -q 'INSTRUMENTATION_STATUS_CODE: -1' "$instrument_log"; then
+    tail -120 "$instrument_log" >&2
+    fail "isolated device E2E instrumentation failed (see $instrument_log)"
+fi
+echo "ok: IsolatedMockHostE2ETest passed"
 
+# The instrumentation asserts client-visible results; the host log is the
+# independent server-side witness that each protocol step really crossed the wire.
+for marker in \
+    'paired a device' \
+    'hello from device' \
+    'rpc session.list' \
+    'rpc session.messages' \
+    'rpc session.narrative' \
+    'rpc session.prompt' \
+    'rpc approval.answer' \
+    'rpc question.answer' \
+    'rpc session.cancel' \
+    'rpc file.read' \
+    'rpc session.workspaceGitDetail' \
+    'rpc session.workspaceGitDiff' \
+    'rpc upload.capabilities' \
+    'rpc upload.begin' \
+    'rpc upload.chunk' \
+    'rpc upload.finish' \
+    'rpc session.archive' \
+    'stash.pull' \
+    'stash.ack' \
+    'control: dropped'
+do
+    grep -qF "$marker" "$tmp/host.log" \
+        || { tail -60 "$tmp/host.log" >&2; fail "mock host log never recorded: $marker"; }
+done
+[ "$(grep -c 'hello from device' "$tmp/host.log")" -ge 2 ] \
+    || fail "the device did not reconnect and say hello a second time"
+grep -qF 'paired a device' "$tmp/host.log" \
+    || fail "the mock host log never recorded pairing"
+if grep -Eq 'dshmizar(-1)?\.shirazu-nagisa\.com' "$tmp/host.log" "$tmp/account.log"; then
+    fail "an isolated fixture log mentions the production relay"
+fi
+echo "ok: mock host recorded every E2E flow and no production relay"
+
+# Close the fixture servers before tearing down the emulator.
+kill "$host_pid" "$account_pid" >/dev/null 2>&1 || true
+host_pid=""
+account_pid=""
+adb -s "$serial" shell pm clear me.shirazu.dshmizar >/dev/null 2>&1 || true
 adb -s "$serial" emu kill >/dev/null 2>&1 || true
 for _ in $(seq 1 60); do
-    adb devices | grep -q "$serial[[:space:]]*device" || break
+    adb devices | grep -q "^$serial[[:space:]]" || break
     sleep 1
 done
 booted_serial=""
