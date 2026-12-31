@@ -1,5 +1,6 @@
 package me.shirazu.dshmizar.store
 
+import me.shirazu.mizar.kit.core.withCore
 import android.content.Context
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -295,7 +296,9 @@ class SentMediaStore(
         val normalizedPrompt = normalizePromptKey(promptText)
         val userTyped = rawUserText != null && rawUserText.trim().isNotEmpty()
         val mediaOnly = if (rawUserText != null) {
-            rawUserText.trim().isEmpty()
+            me.shirazu.mizar.kit.core.withCore { core ->
+                core.sentMediaIsMediaOnly(rawUserText)
+            }
         } else {
             isMediaOnlyPrompt(normalizedPrompt)
         }

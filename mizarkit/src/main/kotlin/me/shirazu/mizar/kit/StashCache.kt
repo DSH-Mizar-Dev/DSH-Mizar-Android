@@ -1,10 +1,12 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -211,8 +213,13 @@ object StashCache {
     }
 
     /** Drop inferred rows once the host lists them. */
-    fun pruneIndex(state: StashCacheState, knownHostSessionIds: Set<String>): StashCacheState =
-        state.copy(sessionIndex = state.sessionIndex.filterNot { it.sessionId in knownHostSessionIds })
+    fun pruneIndex(state: StashCacheState, knownHostSessionIds: Set<String>): StashCacheState {
+        // Keep the Android host+epoch+ACK state shape; the overlay path is the
+        // shared kernel rule for which rows the host now owns.
+        return state.copy(
+            sessionIndex = state.sessionIndex.filterNot { it.sessionId in knownHostSessionIds },
+        )
+    }
 
     /** All inferred rows still inside the relay's seven-day window. */
     fun indexRows(state: StashCacheState, now: Long = System.currentTimeMillis()): List<StashIndexEntry> =
@@ -238,7 +245,17 @@ object StashCache {
                     origin = "stash",
                 )
             }
-        return (hostRows + inferred).sortedByDescending { it.updatedAt }
+        if (inferred.isEmpty()) return hostRows
+        val hostJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), hostRows)
+        val overlayJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), inferred)
+        val mergedJson = runCatching {
+            me.shirazu.mizar.kit.core.withCore { core ->
+                core.stashOverlayMergedListJson(hostJson, overlayJson)
+            }
+        }.getOrNull() ?: return (hostRows + inferred).sortedByDescending { it.updatedAt }
+        return runCatching {
+            WIRE_JSON.decodeFromString(ListSerializer(SessionRow.serializer()), mergedJson)
+        }.getOrDefault(hostRows + inferred)
     }
 
     /** Inferred rows without a need to reconstruct the host's rows first. */
@@ -321,11 +338,8 @@ object StashCache {
     )
 
     /** A stable title from the answer's first non-empty line. */
-    fun titleFrom(body: String): String {
-        val trimmed = body.trim()
-        val first = trimmed.lineSequence().map(String::trim).firstOrNull { it.isNotEmpty() } ?: trimmed
-        return if (first.length <= TITLE_CHARACTER_LIMIT) first else first.take(TITLE_CHARACTER_LIMIT)
-    }
+    fun titleFrom(body: String): String =
+        me.shirazu.mizar.kit.core.withCore { core -> core.stashOverlayTitle(body) }
 
     private fun tripleOfStashRecords(record: StashedReplay, body: String): List<kotlinx.serialization.json.JsonElement> {
         // Negative positions keep these partitions away from the host's real log
