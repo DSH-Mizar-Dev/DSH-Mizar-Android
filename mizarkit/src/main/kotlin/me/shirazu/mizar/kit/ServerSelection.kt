@@ -1,7 +1,7 @@
 package me.shirazu.mizar.kit
 
-import java.net.URI
-import java.util.Locale
+import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.MizarCore
 
 /** Which relay product this client is configured to use. */
 enum class ServerMode {
@@ -29,19 +29,7 @@ data class ServerSelection(
      * contract endpoint is appended directly to this value.
      */
     val normalizedOrigin: String?
-        get() {
-            var value = origin.trim()
-            if (value.isEmpty() || value.any(Char::isWhitespace)) return null
-            if (!value.contains("://")) value = "https://$value"
-            val uri = runCatching { URI(value) }.getOrNull() ?: return null
-            if (uri.scheme?.lowercase(Locale.ROOT) != "https") return null
-            if (uri.userInfo != null || uri.query != null || uri.fragment != null) return null
-            val host = uri.host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: return null
-            if (uri.rawPath.orEmpty().let { it.isNotEmpty() && it != "/" }) return null
-            val authority = if (host.contains(':')) "[$host]" else host
-            val port = if (uri.port > 0) ":${uri.port}" else ""
-            return "https://$authority$port"
-        }
+        get() = withCore { core -> core.serverNormalizeOrigin(origin) }
 
     /** The opaque namespace used for credentials and host-local caches. */
     fun scope(accountId: String? = null): String = when (mode) {

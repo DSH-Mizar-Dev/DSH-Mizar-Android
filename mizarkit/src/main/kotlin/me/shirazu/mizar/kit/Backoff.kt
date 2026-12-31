@@ -1,5 +1,7 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.MizarCore
 import kotlin.random.Random
 
 /**
@@ -21,7 +23,7 @@ class Backoff(
         require(steps.isNotEmpty()) { "a backoff with no steps never delays anything" }
     }
 
-    private val jitter: Double = jitter.coerceIn(0.0, 0.99)
+    private val jitter: Double = withCore { core -> core.backoffClampedJitter(jitter) }
 
     /** How many delays have been handed out since the last [reset]. */
     var attempts: Int = 0
@@ -30,13 +32,24 @@ class Backoff(
     /**
      * The next delay, in seconds.
      *
+     * The schedule step, jitter clamp and delay formula live in `Mizar-Core`'s
+     * `backoff_next_delay`; this class only tracks the attempt counter.
+     *
      * @param random a source of `[0, 1)`; injected so tests can pin the schedule.
      */
     fun nextDelay(random: () -> Double = { Random.nextDouble() }): Double {
-        val step = steps[minOf(attempts, steps.size - 1)]
+        val attempt = attempts
+        val draw = random()
+        val delay = withCore { core ->
+            core.backoffNextDelay(
+                steps = steps,
+                jitter = jitter,
+                attempt = attempt.toUInt(),
+                random = draw,
+            )
+        }
         attempts += 1
-        val floor = step * (1 - jitter)
-        return floor + (step - floor) * random()
+        return delay
     }
 
     /** Start again from the first step, after a success. */

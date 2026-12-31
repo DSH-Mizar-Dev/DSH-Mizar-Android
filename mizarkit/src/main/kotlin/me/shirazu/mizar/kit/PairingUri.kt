@@ -1,8 +1,7 @@
 package me.shirazu.mizar.kit
 
-import java.net.URI
-import java.net.URLDecoder
-import java.net.URLEncoder
+import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.MizarCore
 
 /** The custom scheme the QR encodes. */
 const val PAIRING_SCHEME: String = "mizar"
@@ -34,17 +33,11 @@ data class PairingTarget(
 /**
  * Parsing and building for `mizar://pair?...`.
  *
- * The authority of this file is the **TypeScript** side
- * (`src/protocol/pairing-uri.ts`), because that is what the panel renders: the
- * app parses what the panel wrote. Where the Swift client and the TypeScript one
- * disagree, the disagreement is called out in a comment and covered by a test
- * rather than silently resolved:
- *
- *  - query encoding uses `application/x-www-form-urlencoded` (space is `+`),
- *    which is what `URLSearchParams` produces — Swift's `URLComponents` produces
- *    `%20` instead, so a host name with a space round-trips differently;
- *  - `v=` (present but empty) parses as version **0** through `Number("")`,
- *    while Swift's `Int("")` yields `nil`.
+ * The codec, query escaping, relay room and dial-URL rules live in `Mizar-Core`
+ * (`pairing_build`, `pairing_parse`, `pairing_self_hosted`, `pairing_url`,
+ * `pairing_relay_web_socket_url`, `pairing_relay_http_url`,
+ * `pairing_is_usable_base_url`) so Android, iOS and the host agree byte for byte.
+ * This object keeps the public Kotlin names and model.
  */
 object PairingUri {
 
@@ -55,22 +48,14 @@ object PairingUri {
         hostName: String,
         protocolVersion: Int,
         baseUrl: String? = null,
-    ): String? {
-        // A QR with no address at all scans successfully and then fails with
-        // nothing useful to say. Refusing to build one beats rendering it.
-        if (authority.isEmpty() && baseUrl.isNullOrEmpty()) return null
-
-        val query = StringBuilder()
-        fun add(name: String, value: String) {
-            if (query.isNotEmpty()) query.append('&')
-            query.append(name).append('=').append(encode(value))
-        }
-        if (authority.isNotEmpty()) add("h", authority)
-        if (!baseUrl.isNullOrEmpty()) add("u", baseUrl)
-        add("c", code)
-        add("n", hostName)
-        add("v", protocolVersion.toString())
-        return "$PAIRING_URI_PREFIX?$query"
+    ): String? = withCore { core ->
+        core.pairingBuild(
+            authority = authority,
+            code = code,
+            hostName = hostName,
+            protocolVersion = protocolVersion.toLong(),
+            baseUrl = baseUrl,
+        )
     }
 
     /**
@@ -80,47 +65,13 @@ object PairingUri {
      * is untrusted input from a camera, and a different QR in front of the lens is a
      * normal thing to meet.
      */
-    fun parse(input: String): PairingTarget? {
-        val trimmed = input.trim()
-        if (!trimmed.startsWith("$PAIRING_URI_PREFIX?")) return null
-
-        val params = try {
-            decodeQuery(trimmed.substring(PAIRING_URI_PREFIX.length + 1))
-        } catch (_: Exception) {
-            return null
-        }
-
-        val authority = params["h"]?.trim() ?: ""
-        val baseUrl = params["u"]?.trim() ?: ""
-        val code = params["c"]?.trim() ?: ""
-
-        // The code is the one thing that must always be present; an address may
-        // arrive through either parameter, but one of them has to arrive.
-        if (code.isEmpty()) return null
-        if (authority.isEmpty() && baseUrl.isEmpty()) return null
-        if (baseUrl.isNotEmpty() && !isUsableBaseUrl(baseUrl)) return null
-
-        // `Number(...)` semantics, not `Int(...)`: `Number('')` is 0 while
-        // `Int('')` is null, so a URI written as `v=` answers 0 here and null in
-        // the Swift client. Neither is reachable from the panel, which always
-        // writes a version; the behaviour is pinned by a test so the difference is
-        // a decision rather than a surprise.
-        val version = params["v"]?.let { text ->
-            if (text.isBlank()) {
-                0
-            } else {
-                text.toDoubleOrNull()
-                    ?.takeIf { it.isFinite() && it == Math.floor(it) }
-                    ?.toInt()
-            }
-        }
-
-        return PairingTarget(
-            authority = authority.ifEmpty { null },
-            code = code,
-            hostName = params["n"],
-            protocolVersion = version,
-            baseUrl = baseUrl.ifEmpty { null },
+    fun parse(input: String): PairingTarget? = MizarCore.handle.pairingParse(input)?.let { target ->
+        PairingTarget(
+            authority = target.authority,
+            code = target.code,
+            hostName = target.hostName,
+            protocolVersion = target.protocolVersion?.toInt(),
+            baseUrl = target.baseUrl,
         )
     }
 
@@ -131,16 +82,8 @@ object PairingUri {
      * gets sent. Restricting the scheme to what the protocol actually speaks keeps
      * a crafted QR from pointing the app somewhere it would never otherwise go.
      */
-    fun isUsableBaseUrl(value: String): Boolean {
-        val parsed = try {
-            URI(value)
-        } catch (_: Exception) {
-            return false
-        }
-        val scheme = parsed.scheme?.lowercase() ?: return false
-        if (scheme != "http" && scheme != "https") return false
-        return !parsed.host.isNullOrEmpty()
-    }
+    fun isUsableBaseUrl(value: String): Boolean =
+        MizarCore.handle.pairingIsUsableBaseUrl(value)
 
     /**
      * The WebSocket URL for a relay base URL.
@@ -148,36 +91,20 @@ object PairingUri {
      * The room is a path segment and must survive: losing `/r/ROOM` connects to the
      * relay and reaches nobody.
      */
-    fun relayWebSocketUrl(baseUrl: String): String? {
-        val parsed = try {
-            URI(baseUrl)
-        } catch (_: Exception) {
-            return null
-        }
-        val scheme = when (parsed.scheme?.lowercase()) {
-            "https" -> "wss"
-            "http" -> "ws"
-            else -> return null
-        }
-        val authority = parsed.rawAuthority ?: return null
-        if (authority.isEmpty()) return null
-        val path = (parsed.rawPath ?: "").replace(Regex("/+$"), "")
-        return "$scheme://$authority$path$MIZAR_WEBSOCKET_PATH"
+    fun relayWebSocketUrl(baseUrl: String): String? = withCore { core ->
+        core.pairingRelayWebSocketUrl(baseUrl = baseUrl, path = MIZAR_WEBSOCKET_PATH)
     }
 
-    /** The pairing HTTP URL for a relay base URL. */
-    fun relayHttpUrl(baseUrl: String, path: String): String? {
-        val parsed = try {
-            URI(baseUrl)
-        } catch (_: Exception) {
-            return null
-        }
-        if (parsed.host.isNullOrEmpty()) return null
-        // A base URL may arrive with a trailing slash (the self-hosted pairing
-        // flow builds `/r/<room>/`). Appending `/mizar/v1/pair` to that produced
-        // `//mizar/...`, which a relay/nginx answers 404 — the same trailing-slash
-        // trap `relayWebSocketUrl` already trims.
-        return baseUrl.trimEnd('/') + path
+    /**
+     * The pairing HTTP URL for a relay base URL.
+     *
+     * `Mizar-Core` appends the path as written, including a double slash when
+     * the base ends in `/`. A self-hosted pairing link can carry a trailing
+     * slash (`/r/<room>/`), and the relay answers that doubled path with 404,
+     * so this adapter trims it before handing the base to the core codec.
+     */
+    fun relayHttpUrl(baseUrl: String, path: String): String? = withCore { core ->
+        core.pairingRelayHttpUrl(baseUrl = baseUrl.trimEnd('/'), path = path)
     }
 
     /**
@@ -187,17 +114,8 @@ object PairingUri {
      * *empty* host, so a blank or malformed authority would otherwise produce
      * something that looks dialable and fails later with a confusing error.
      */
-    fun url(authority: String, path: String, scheme: String): String? {
-        val trimmed = authority.trim()
-        if (trimmed.isEmpty()) return null
-        val candidate = "$scheme://$trimmed$path"
-        val parsed = try {
-            URI(candidate)
-        } catch (_: Exception) {
-            return null
-        }
-        if (parsed.host.isNullOrEmpty()) return null
-        return candidate
+    fun url(authority: String, path: String, scheme: String): String? = withCore { core ->
+        core.pairingUrl(authority = authority, path = path, scheme = scheme)
     }
 
     /** The WebSocket URL for a direct authority. */
@@ -207,34 +125,4 @@ object PairingUri {
     /** The HTTP URL for a direct authority. */
     fun httpUrl(authority: String, path: String, secure: Boolean = false): String? =
         url(authority, path, if (secure) "https" else "http")
-
-    /**
-     * `application/x-www-form-urlencoded`, as `URLSearchParams` writes it.
-     *
-     * The charset is passed as a name, not as [Charsets.UTF_8]: the `Charset`
-     * overloads are Java 10 additions that Android only gained in API 33, while
-     * this module compiles against the full JDK and no Android lint sees it.
-     * The name overload has existed since Android 1 and encodes UTF-8 the same way.
-     */
-    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    /** Decode a query string; the first occurrence of a name wins, as in `URLSearchParams.get`. */
-    private fun decodeQuery(query: String): Map<String, String> {
-        val result = LinkedHashMap<String, String>()
-        for (pair in query.split('&')) {
-            if (pair.isEmpty()) continue
-            val index = pair.indexOf('=')
-            val name = if (index < 0) pair else pair.substring(0, index)
-            val value = if (index < 0) "" else pair.substring(index + 1)
-            // "UTF-8" by name: the Charset overload only exists from API 33.
-            val decodedName = URLDecoder.decode(name, "UTF-8")
-            // First wins: `URLSearchParams.get` returns the first value, and a
-            // crafted QR with two `h=` parameters must not be able to change which
-            // address this client dials by appending one.
-            if (!result.containsKey(decodedName)) {
-                result[decodedName] = URLDecoder.decode(value, "UTF-8")
-            }
-        }
-        return result
-    }
 }

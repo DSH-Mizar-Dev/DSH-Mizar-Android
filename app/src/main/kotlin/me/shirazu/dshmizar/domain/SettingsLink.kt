@@ -1,5 +1,6 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.serialization.json.JsonObject
 import me.shirazu.mizar.kit.ModelCatalog
 import me.shirazu.mizar.kit.MizarConnection
@@ -47,7 +48,12 @@ internal class SocketSettingsLink(private val socket: MizarConnection) : Setting
         socket.call("session.permission.set", payload)
 
     override suspend fun stats(sessionId: String): SessionStatsResult =
-        socket.call("session.stats", jsonObjectOf("sessionId" to jsonString(sessionId)))
+        socket.call(
+            "session.stats",
+            me.shirazu.mizar.kit.core.withCore { core ->
+                me.shirazu.mizar.kit.core.parseCoreObject(core.sessionIdJson(sessionId))
+            } ?: jsonObjectOf("sessionId" to jsonString(sessionId)),
+        )
 
     override suspend fun setNewSessionModel(payload: JsonObject): JsonObject =
         socket.call("session.model.set", payload)

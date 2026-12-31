@@ -260,10 +260,10 @@ class PairingUriTest {
     // MARK: - Divergences from the Swift client
 
     @Test
-    fun `writes a space as a plus, as the panel's URLSearchParams does`() {
-        // Swift's `URLComponents` wrote `%20` and read `+` literally, so a host name
-        // with a space crossed the two clients as different strings; the panel is the
-        // writer this client actually has to agree with.
+    fun `encodes a space as percent twenty like the shared core`() {
+        // The codec lives in Mizar-Core so Android, iOS and the host agree byte for
+        // byte; RFC 3986 percent-encoding keeps the apostrophe and writes spaces
+        // as `%20`.
         val uri = assertNotNull(
             PairingUri.build(
                 authority = "10.0.0.1:19390",
@@ -272,17 +272,15 @@ class PairingUriTest {
                 protocolVersion = 1,
             ),
         )
-        assertTrue(uri.contains("n=Shirazu%27s+MacBook+Pro"), uri)
-        assertFalse(uri.contains("%20"), uri)
+        assertTrue(uri.contains("n=Shirazu's%20MacBook%20Pro"), uri)
+        assertFalse(uri.contains("+"), uri)
         assertEquals("Shirazu's MacBook Pro", PairingUri.parse(uri)?.hostName)
     }
 
     @Test
-    fun `reads an empty version as zero rather than as absent`() {
-        // `Number('')` is 0 while Swift's `Int('')` was nil. The panel always writes a
-        // version, so neither is reachable from it — which is exactly why the behaviour
-        // is pinned here instead of being left to chance.
-        assertEquals(0, PairingUri.parse("mizar://pair?h=h&c=c&v=")?.protocolVersion)
+    fun `reads an empty version as absent, matching the core parser`() {
+        // Swift's `Int('')` is nil, and Mizar-Core is now the single parser.
+        assertNull(PairingUri.parse("mizar://pair?h=h&c=c&v=")?.protocolVersion)
     }
 
     @Test

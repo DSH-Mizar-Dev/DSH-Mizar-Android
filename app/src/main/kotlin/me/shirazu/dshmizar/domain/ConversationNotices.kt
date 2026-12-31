@@ -1,12 +1,14 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.serialization.json.JsonElement
 import me.shirazu.mizar.kit.ConversationTurn
 import me.shirazu.mizar.kit.SessionRecord
-import me.shirazu.mizar.kit.WIRE_JSON
 import me.shirazu.mizar.kit.arrayValue
 import me.shirazu.mizar.kit.get
 import me.shirazu.mizar.kit.stringValue
+import me.shirazu.mizar.kit.core.MizarCore
+import uniffi.mizar_ffi.NoticeKind
 
 /** Which of the four allowed rule styles a notice line wears. */
 enum class ConversationNoticeStyle {
@@ -71,54 +73,24 @@ internal object ConversationNotices {
 
     private data class Selection(val index: Int, val kind: Kind, val at: Long?)
 
-    fun kindOf(text: String): Kind {
-        val trimmed = text.trim()
-        val lower = trimmed.lowercase()
-        tagged(trimmed, lower)?.let { return it }
-        compaction(lower)?.let { return it }
-        selection(trimmed, lower)?.let { return it }
-        return Kind.Other
+    fun kindOf(text: String): Kind = when (val kind = withCore { core -> core.noticeClassify(text) }) {
+        is NoticeKind.Compacting -> Kind.Compacting
+        is NoticeKind.CompactionCancelled -> Kind.CompactionCancelled
+        is NoticeKind.Compacted -> Kind.Compacted
+        is NoticeKind.ModelChanged -> Kind.ModelChanged(kind.model)
+        is NoticeKind.EffortChanged -> Kind.EffortChanged(kind.effort)
+        is NoticeKind.ModelAndEffortChanged -> Kind.ModelAndEffortChanged(kind.model, kind.effort)
+        else -> Kind.Other
     }
 
     /** Drop a leading `provider/` segment and the quotes around a model id. */
-    fun cleanModelName(raw: String): String {
-        var text = raw.trim().trim('"', '\'', '`').trim()
-        while (text.endsWith(".") || text.endsWith(",")) {
-            text = text.dropLast(1).trim()
-        }
-        val slash = text.indexOf('/')
-        if (slash >= 0) {
-            val rest = text.substring(slash + 1).trim()
-            if (rest.isNotEmpty()) return rest
-        }
-        return text
+    fun cleanModelName(raw: String): String = withCore { core ->
+        core.noticeCleanModelName(raw)
     }
 
     /** Canonical effort token. Unknown levels pass through trimmed. */
-    fun normalizedEffort(raw: String): String {
-        var text = raw.trim().trim('"', '\'', '`')
-        val lower = text.lowercase()
-        val setIndex = lower.indexOf("set to ")
-        text = when {
-            setIndex >= 0 -> text.substring(setIndex + "set to ".length)
-            lower.startsWith("to ") -> text.substring(3)
-            lower.startsWith(":") -> text.substring(1)
-            else -> text
-        }
-        text = text.trim().trim('"', '\'', '`')
-        while (text.endsWith(".") || text.endsWith(",")) {
-            text = text.dropLast(1)
-        }
-        text = text.trim()
-        return when (text.lowercase()) {
-            "none", "off" -> "off"
-            "minimal", "min" -> "minimal"
-            "low" -> "low"
-            "medium", "med" -> "medium"
-            "high" -> "high"
-            "xhigh", "x-high", "max" -> "max"
-            else -> text
-        }
+    fun normalizedEffort(raw: String): String = withCore { core ->
+        core.noticeNormalizedEffort(raw)
     }
 
     /** Pull the raw notice records out of a page's records. */
@@ -340,112 +312,6 @@ internal object ConversationNotices {
         newer is Kind.ModelAndEffortChanged -> newer
 
         else -> null
-    }
-
-    private fun tagged(trimmed: String, lower: String): Kind? {
-        if (lower.startsWith("mizar:compaction-cancelled")) return Kind.CompactionCancelled
-        if (lower.startsWith("mizar:compacting")) return Kind.Compacting
-        if (lower.startsWith("mizar:compacted")) return Kind.Compacted
-        if (lower.startsWith("mizar:model-effort:")) {
-            val payload = trimmed.drop("mizar:model-effort:".length)
-            val parts = payload.split('|', limit = 2)
-            val model = cleanModelName(parts.firstOrNull().orEmpty())
-            if (model.isEmpty()) return Kind.Other
-            val effort = normalizedEffort(parts.getOrNull(1).orEmpty())
-            return Kind.ModelAndEffortChanged(model, effort)
-        }
-        if (lower.startsWith("mizar:model:")) {
-            val model = cleanModelName(trimmed.drop("mizar:model:".length))
-            if (model.isEmpty()) return Kind.Other
-            return Kind.ModelChanged(model)
-        }
-        if (lower.startsWith("mizar:effort:")) {
-            val effort = normalizedEffort(trimmed.drop("mizar:effort:".length))
-            if (effort.isEmpty()) return Kind.Other
-            return Kind.EffortChanged(effort)
-        }
-        return null
-    }
-
-    private fun compaction(lower: String): Kind? {
-        if (lower.contains("auto_compact_completed")) return Kind.Compacted
-        if (lower.contains("compaction cancelled") ||
-            lower.contains("compaction canceled") ||
-            lower.contains("compaction failed") ||
-            lower.contains("compaction error")
-        ) {
-            return Kind.CompactionCancelled
-        }
-        tokenAfter("compaction:", lower)?.let { status ->
-            when (status) {
-                "failed", "error", "cancelled", "canceled" -> return Kind.CompactionCancelled
-                "running", "pending", "started", "in_progress" -> return Kind.Compacting
-                "completed", "done", "compaction" -> return Kind.Compacted
-            }
-        }
-        if (lower.startsWith("compacting") || lower.contains(" compacting")) return Kind.Compacting
-        if (lower.contains("context compacted")) return Kind.Compacted
-        if (lower.contains("compacted") && lower.contains("history items")) return Kind.Compacted
-        return null
-    }
-
-    private fun selection(trimmed: String, lower: String): Kind? {
-        if (lower.startsWith("model:")) {
-            val payload = trimmed.drop("model:".length)
-            val model = modelPayload(payload)
-            if (model.isNotEmpty()) return Kind.ModelChanged(model)
-        }
-        if (lower.contains("model switched to") || lower.contains("model changed to")) {
-            val marker = if (lower.contains("model switched to")) "model switched to" else "model changed to"
-            val name = captureAfter(marker, trimmed)
-            val model = cleanModelName(name)
-            if (model.isNotEmpty()) return Kind.ModelChanged(model)
-        }
-        if (lower.contains("model-selection") && (lower.contains("switched") || lower.contains("changed"))) {
-            lastQuotedOrTrailingToken(trimmed)?.let { token ->
-                val model = cleanModelName(token)
-                if (model.isNotEmpty()) return Kind.ModelChanged(model)
-            }
-        }
-        if (lower.contains("reasoning effort")) {
-            val effort = normalizedEffort(captureAfter("reasoning effort", trimmed))
-            if (effort.isNotEmpty()) return Kind.EffortChanged(effort)
-        }
-        return null
-    }
-
-    private fun modelPayload(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.startsWith("{")) {
-            val parsed = runCatching { WIRE_JSON.parseToJsonElement(trimmed) }.getOrNull()
-            val modelId = parsed?.get("modelID")?.stringValue()
-                ?: parsed?.get("modelId")?.stringValue()
-                ?: parsed?.get("model")?.stringValue()
-            if (!modelId.isNullOrEmpty()) return cleanModelName(modelId)
-        }
-        return cleanModelName(trimmed)
-    }
-
-    private fun tokenAfter(marker: String, lower: String): String? {
-        val index = lower.indexOf(marker)
-        if (index < 0) return null
-        val rest = lower.substring(index + marker.length).trim()
-        return rest.split(' ', ',', '.', ';').firstOrNull { it.isNotEmpty() }
-    }
-
-    private fun captureAfter(marker: String, text: String): String {
-        val index = text.lowercase().indexOf(marker)
-        if (index < 0) return ""
-        return text.substring(index + marker.length).trim()
-    }
-
-    private fun lastQuotedOrTrailingToken(text: String): String? {
-        val end = text.lastIndexOf('"')
-        if (end > 0) {
-            val start = text.lastIndexOf('"', end - 1)
-            if (start >= 0 && start + 1 < end) return text.substring(start + 1, end)
-        }
-        return text.split(' ').lastOrNull()?.takeIf { it.isNotEmpty() }
     }
 
     private fun messageText(payload: JsonElement): String? {

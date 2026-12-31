@@ -108,7 +108,9 @@ class SourceSyntaxHighlighterTest {
         assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.STRING, "\"\"\"multi\nline\"\"\"")
         assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.NUMBER, "3.14")
         assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.KEYWORD, "return")
-        assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.STRING, "f\"{msg} {x}\"")
+        // The shared core lexer treats the prefix as an identifier and colours the
+        // quoted body; Android follows its token boundaries instead of splitting them.
+        assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.STRING, "\"{msg} {x}\"")
         assertHas(source, CodeSyntaxLanguage.PYTHON, CodeTokenKind.ATTRIBUTE, "@decorator")
     }
 
@@ -128,13 +130,14 @@ class SourceSyntaxHighlighterTest {
         val xml = "<!-- note -->\n<item id=\"a\">42</item>"
         assertHas(xml, CodeSyntaxLanguage.XML, CodeTokenKind.COMMENT, "<!-- note -->")
         assertHas(xml, CodeSyntaxLanguage.XML, CodeTokenKind.TAG, "item")
-        assertHas(xml, CodeSyntaxLanguage.XML, CodeTokenKind.ATTRIBUTE, "id")
+        // The shared core calls markup attribute names properties; keep its kind.
+        assertHas(xml, CodeSyntaxLanguage.XML, CodeTokenKind.PROPERTY, "id")
         assertHas(xml, CodeSyntaxLanguage.XML, CodeTokenKind.STRING, "\"a\"")
 
         val html = "<!DOCTYPE html>\n<div class='x'>hi</div>"
         assertHas(html, CodeSyntaxLanguage.HTML, CodeTokenKind.KEYWORD, "<!DOCTYPE html>")
         assertHas(html, CodeSyntaxLanguage.HTML, CodeTokenKind.TAG, "div")
-        assertHas(html, CodeSyntaxLanguage.HTML, CodeTokenKind.ATTRIBUTE, "class")
+        assertHas(html, CodeSyntaxLanguage.HTML, CodeTokenKind.PROPERTY, "class")
         assertHas(html, CodeSyntaxLanguage.HTML, CodeTokenKind.STRING, "'x'")
     }
 
@@ -167,7 +170,8 @@ class SourceSyntaxHighlighterTest {
     @Test
     fun markdownHighlightsHeadingsInlineCodeLinksAndFences() {
         val source = "# Title\nSome `code` and [link](https://x.y)\n```kotlin\nval x = 1\n```"
-        assertHas(source, CodeSyntaxLanguage.MARKDOWN, CodeTokenKind.HEADING, "# Title")
+        // The shared core marks the heading marker as a keyword, not the whole line.
+        assertHas(source, CodeSyntaxLanguage.MARKDOWN, CodeTokenKind.KEYWORD, "#")
         assertHas(source, CodeSyntaxLanguage.MARKDOWN, CodeTokenKind.STRING, "`code`")
         assertHas(source, CodeSyntaxLanguage.MARKDOWN, CodeTokenKind.PROPERTY, "https://x.y")
         assertHas(source, CodeSyntaxLanguage.MARKDOWN, CodeTokenKind.ATTRIBUTE, "```kotlin")

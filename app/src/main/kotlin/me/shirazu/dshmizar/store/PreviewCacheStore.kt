@@ -1,17 +1,18 @@
 package me.shirazu.dshmizar.store
 
+import me.shirazu.mizar.kit.core.withCore
 import android.content.Context
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import me.shirazu.mizar.kit.PreviewCacheKey
 import me.shirazu.mizar.kit.PreviewTarget
+import me.shirazu.mizar.kit.core.MizarCore
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 
 /**
  * Metadata for one file kept by [PreviewCacheStore].
@@ -311,7 +312,7 @@ class PreviewCacheStore(
         }
     }
 
-    private fun fileFor(key: PreviewCacheKey): File = companionFileFor(rootDirectory, key)
+    private fun fileFor(key: PreviewCacheKey): File = previewFileFor(rootDirectory, key)
 
     companion object {
         const val DIRECTORY_NAME: String = "preview-cache"
@@ -338,44 +339,26 @@ class PreviewCacheStore(
                 if (entry.hostId.isEmpty() || entry.sessionId.isEmpty() || entry.path.isEmpty()) continue
                 if (entry.byteSize < 0L) continue
                 val normalized = if (entry.lastUsedAt > 0L) entry else entry.copy(lastUsedAt = entry.savedAt)
-                val file = companionFileFor(root, normalized.key)
+                val file = previewFileFor(root, normalized.key)
                 if (!file.isFile || file.length() != normalized.byteSize) continue
                 byKey[normalized.key] = normalized
             }
             return byKey.values.toList()
         }
 
-        private fun companionFileFor(root: File, key: PreviewCacheKey): File {
-            val hostDirectory = File(root, safeComponent(key.hostId))
-            val sessionDirectory = File(hostDirectory, safeComponent(key.sessionId))
-            return File(sessionDirectory, sha256Hex(key.path.toByteArray(Charsets.UTF_8)))
-        }
-
-        private fun safeComponent(raw: String): String {
-            if (raw.isEmpty()) return "empty"
-            val builder = StringBuilder()
-            var index = 0
-            while (index < raw.length) {
-                val codePoint = raw.codePointAt(index)
-                index += Character.charCount(codePoint)
-                val asciiAlphanumeric = codePoint in 'a'.code..'z'.code ||
-                    codePoint in 'A'.code..'Z'.code ||
-                    codePoint in '0'.code..'9'.code ||
-                    codePoint == '-'.code
-                if (asciiAlphanumeric) {
-                    builder.appendCodePoint(codePoint)
-                } else {
-                    builder.append('_').append(codePoint.toString(16).padStart(8, '0'))
-                }
-            }
-            val encoded = builder.toString()
-            if (encoded.length <= 120) return encoded
-            return encoded.take(100) + "_" + sha256Hex(raw.toByteArray(Charsets.UTF_8)).take(16)
-        }
-
-        private fun sha256Hex(bytes: ByteArray): String =
-            MessageDigest.getInstance("SHA-256").digest(bytes)
-                .joinToString("") { byte -> "%02x".format(byte) }
+        /**
+         * Where one cached file lives.
+         *
+         * The host/session directory and hashed path name are owned by
+         * `Mizar-Core` (`preview_file_path`), so Android and iOS write the same
+         * traversal-safe layout.
+         */
+        private fun previewFileFor(root: File, key: PreviewCacheKey): File =
+            File(
+                withCore { core ->
+                    core.previewFilePath(root.path, key.hostId, key.sessionId, key.path)
+                },
+            )
 
         private fun atomicallyMove(source: File, target: File) {
             try {
