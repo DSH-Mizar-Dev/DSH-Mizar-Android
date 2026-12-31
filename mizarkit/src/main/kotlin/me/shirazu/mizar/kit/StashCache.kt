@@ -15,7 +15,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 
 /** Seven days, from when this phone stored the record rather than when it wrote it. */
 const val STASH_RECORD_LIFETIME_MILLIS: Long = 7L * 24 * 60 * 60 * 1000
@@ -442,6 +441,14 @@ interface StashPersistence {
     suspend fun remove(hostId: String)
 }
 
+/**
+ * Android's host+credentialEpoch+ACK file store.
+ *
+ * The kernel owns overlay titles, merged rows and the host-file hash, but the
+ * persisted JSON keeps this shell's shape (`replays` + `pendingAcks`) rather than
+ * the iOS replay-store codec used by `stashLoadJson`/`stashStoreJson`; that codec
+ * cannot round-trip Android's credential epoch or ACK durability queue.
+ */
 class StashFileStore(private val directory: File) : StashPersistence {
     private val mutex = Mutex()
 
@@ -552,9 +559,7 @@ class StashFileStore(private val directory: File) : StashPersistence {
     }
 
     private fun fileFor(hostId: String): File {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(hostId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val digest = withCore { core -> core.stashSha256Hex(hostId) }
         return File(directory, "$digest.json")
     }
 }

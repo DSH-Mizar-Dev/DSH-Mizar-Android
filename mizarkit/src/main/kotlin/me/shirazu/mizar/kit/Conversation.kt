@@ -1,11 +1,16 @@
 package me.shirazu.mizar.kit
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.shirazu.mizar.kit.core.coreString
+import me.shirazu.mizar.kit.core.parseCoreArray
+import me.shirazu.mizar.kit.core.withCore
 
 /**
  * `session.messages`.
@@ -489,6 +494,7 @@ data class ConversationTurn(
 
         /** Every item from both lists, once, in log order. The second list wins on a collision. */
         fun union(first: List<ConversationItem>, second: List<ConversationItem>): List<ConversationItem> {
+            coreMergedItems(first, second)?.let { return it }
             val byId = LinkedHashMap<String, ConversationItem>()
             for (item in first) byId[item.id] = item
             for (item in second) byId[item.id] = item
@@ -511,6 +517,10 @@ object Conversation {
 
     /** Everything a page of records draws, oldest first. */
     fun items(result: SessionMessagesResult): List<ConversationItem> {
+        // The shared kernel owns the projection of plain message pages. Rich
+        // Android-only rows (tools, attachments, attempts) stay on the shell
+        // projection below because the kernel's cache codec has no shape for them.
+        corePlainItems(result.records)?.let { return it }
         val out = mutableListOf<ConversationItem>()
         for (raw in result.records) {
             for (item in recordItems(SessionRecord(raw))) {
@@ -832,13 +842,145 @@ object Conversation {
     }
 }
 
+/**
+ * Project a plain page through `Mizar-Core` when every record is one of the
+ * message events the shared codec represents; `null` asks the caller to use the
+ * richer Android projection (tools, attachments, streamed attempts).
+ */
+private fun corePlainItems(records: List<JsonElement>): List<ConversationItem>? {
+    if (records.isEmpty()) return null
+    val timestamps = HashMap<String, Long?>()
+    for (raw in records) {
+        val record = SessionRecord(raw)
+        val name = record.eventName
+        when (name) {
+            "user/message", "assistant/message" -> {
+                val data = record.payload["data"]
+                val parts = data["message"]["content"].arrayValue() ?: data["content"].arrayValue()
+                if (name == "assistant/message") {
+                    val hasText = parts?.any {
+                        it["type"].stringValue() == "text" && it["text"].stringValue() != null
+                    } == true
+                    if (!hasText) return null
+                }
+                if (parts?.any {
+                        val type = it["type"].stringValue()
+                        type == "image" || type == "file"
+                    } == true
+                ) return null
+            }
+            "system/message", "turn/start", "turn/end", "step/start", "step/end" -> Unit
+            else -> return null
+        }
+        if (timestamps.containsKey(record.recordId)) return null
+        timestamps[record.recordId] = record.timestampMillis
+    }
+    val projected = runCatching {
+        withCore { core -> core.conversationItemsJson(JsonArray(records).toString()) }
+    }.getOrNull() ?: return null
+    val array = parseCoreArray(projected) ?: return null
+    val out = ArrayList<ConversationItem>(array.size)
+    for (element in array) {
+        val obj = element as? JsonObject ?: return null
+        val id = obj.coreString("id") ?: return null
+        val at = timestamps[id]
+        when (val kind = obj.coreString("kind")) {
+            "user" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.USER,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "assistant" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.ASSISTANT,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "system" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.SYSTEM,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "failure" -> out += ConversationItem.Failure(
+                id = id,
+                message = obj.coreString("message").orEmpty(),
+                atMillis = at,
+            )
+            else -> return null
+        }
+    }
+    return out
+}
+
 /** Fold a fresh page of items into what is already held. */
 fun mergeConversations(cached: List<ConversationItem>, fresh: List<ConversationItem>): List<ConversationItem> {
+    coreMergedItems(cached, fresh)?.let { return it }
     val byId = LinkedHashMap<String, ConversationItem>()
     for (item in cached) byId[item.id] = item
     // Fresh wins on a collision: it is the host's current answer.
     for (item in fresh) byId[item.id] = item
     return byId.values.sortedWith(ConversationItem.PRECEDES)
+}
+
+/**
+ * Run the merge over the shared item codec when every item is a message/failure
+ * without attachments. The kernel computes the union and returns the ids; the
+ * original rich shell objects are reattached and ordered with Android's
+ * time-first comparator (the kernel's cache codec orders by seq first).
+ */
+private fun coreMergedItems(
+    cached: List<ConversationItem>,
+    fresh: List<ConversationItem>,
+): List<ConversationItem>? {
+    val cachedJson = coreItemsJson(cached) ?: return null
+    val freshJson = coreItemsJson(fresh) ?: return null
+    val merged = runCatching {
+        withCore { core -> core.mergeConversationsJson(cachedJson, freshJson) }
+    }.getOrNull() ?: return null
+    val array = parseCoreArray(merged) ?: return null
+    val byId = HashMap<String, ConversationItem>(cached.size + fresh.size)
+    for (item in cached) byId[item.id] = item
+    for (item in fresh) byId[item.id] = item
+    val out = ArrayList<ConversationItem>(array.size)
+    for (element in array) {
+        val id = (element as? JsonObject)?.coreString("id") ?: return null
+        out += byId[id] ?: return null
+    }
+    return out.sortedWith(ConversationItem.PRECEDES)
+}
+
+private fun coreItemsJson(items: List<ConversationItem>): String? {
+    val encoded = ArrayList<JsonObject>(items.size)
+    for (item in items) {
+        val at = item.atMillis ?: return null
+        val obj = when (item) {
+            is ConversationItem.Message -> {
+                if (item.attachments.isNotEmpty()) return null
+                val kind = when (item.role) {
+                    ConversationItem.Role.USER -> "user"
+                    ConversationItem.Role.ASSISTANT -> "assistant"
+                    ConversationItem.Role.SYSTEM -> "system"
+                }
+                buildJsonObject {
+                    put("id", JsonPrimitive(item.id))
+                    put("text", JsonPrimitive(item.text))
+                    put("at", JsonPrimitive(at / 1000.0 - 978_307_200.0))
+                    put("kind", JsonPrimitive(kind))
+                }
+            }
+            is ConversationItem.Failure -> buildJsonObject {
+                put("id", JsonPrimitive(item.id))
+                put("message", JsonPrimitive(item.message))
+                put("at", JsonPrimitive(at / 1000.0 - 978_307_200.0))
+                put("kind", JsonPrimitive("failure"))
+            }
+            else -> return null
+        }
+        encoded += obj
+    }
+    return JsonArray(encoded).toString()
 }
 
 /**

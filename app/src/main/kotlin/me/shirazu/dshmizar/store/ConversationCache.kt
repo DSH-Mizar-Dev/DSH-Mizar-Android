@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import me.shirazu.mizar.kit.DelegationProvenance
+import me.shirazu.mizar.kit.core.withCore
 import me.shirazu.mizar.kit.NarrativeFlow
 import me.shirazu.mizar.kit.SessionMessagesResult
 import me.shirazu.mizar.kit.SessionStatsResult
@@ -61,15 +62,16 @@ data class CachedConversation(
      */
     val needsSeqPrecisionRepair: Boolean
         get() {
-            if (seqPrecisionFixed == true) return false
-            val seqs = buildList {
+            val highestSeq = buildList {
                 messages.asOfSeq?.let { add(it) }
                 messages.records.forEach { record -> recordSeq(record)?.let { add(it) } }
                 narratives?.forEach { segment ->
                     segment.anchorSeq?.let { add(it) }
                 }
+            }.maxOrNull()
+            return withCore { core ->
+                core.historyNeedsPrecisionRepair(highestSeq, seqPrecisionFixed)
             }
-            return seqs.any { it > SEQ_PRECISION_LIMIT }
         }
 
     /** The same entry with its process rows and lineage replaced (absent keeps the old value). */
