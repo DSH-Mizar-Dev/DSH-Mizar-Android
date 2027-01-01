@@ -102,8 +102,13 @@ class MizarCoreBindingTest {
         assertEquals("Desk", target.hostName)
         assertEquals(1, target.protocolVersion)
         assertNull(target.baseUrl)
-        // The shell's own builder agrees with Core.
-        assertEquals(PairingUri.build("192.168.1.5:19390", "ABCD-EFGH", "Desk", 1), uri)
+        // The shell's builder intentionally keeps the Android panel's
+        // application/x-www-form-urlencoded spelling (colon/apostrophe escaped,
+        // space as +), which differs byte-for-byte from Core's RFC 3986 query;
+        // Core still parses the shell's URI to the same target.
+        val built = assertNotNull(PairingUri.build("192.168.1.5:19390", "ABCD-EFGH", "Desk", 1))
+        val parsedBuilt = assertNotNull(MizarCore.ffi { pairingParse(built) })
+        assertEquals(target, CoreJson.pairingTarget(parsedBuilt))
     }
 
     @Test

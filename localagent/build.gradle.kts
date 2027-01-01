@@ -64,6 +64,11 @@ tasks.withType<Test>().configureEach {
         .orNull
     if (hostLib != null) {
         systemProperty("jna.library.path", hostLib)
+    } else {
+        logger.warn(
+            "Unit tests need the host Mizar-Core library: pass " +
+                "-PmizarCoreHostLib=<dir containing libmizar_ffi> or set MIZAR_CORE_HOST_LIB",
+        )
     }
 }
 

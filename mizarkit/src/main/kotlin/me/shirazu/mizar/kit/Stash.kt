@@ -15,7 +15,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import me.shirazu.mizar.kit.core.MizarCore
 import me.shirazu.mizar.kit.core.MizarCoreException
 import uniffi.mizar_ffi.FfiException
 
@@ -80,7 +79,7 @@ data class StashCredentials(
         const val CRED_PREFIX: String = "mizar/offline-stash/cred:v1"
 
         fun from(deviceToken: String, room: String): StashCredentials? =
-            MizarCore.handle.stashCredentials(deviceToken, room)?.let { info ->
+            withCore { core -> core.stashCredentials(deviceToken, room) }?.let { info ->
                 StashCredentials(
                     room = info.room,
                     tokenHash = info.tokenHash,
@@ -90,7 +89,7 @@ data class StashCredentials(
             }
 
         fun fromRelayBaseUrl(relayBaseUrl: String, deviceToken: String): StashCredentials? =
-            MizarCore.handle.stashCredentialsFromRelayBaseUrl(relayBaseUrl, deviceToken)?.let { info ->
+            withCore { core -> core.stashCredentialsFromRelayBaseUrl(relayBaseUrl, deviceToken) }?.let { info ->
                 StashCredentials(
                     room = info.room,
                     tokenHash = info.tokenHash,
@@ -101,7 +100,7 @@ data class StashCredentials(
 
         /** The final path component of a relay base URL. */
         fun room(relayBaseUrl: String): String? =
-            MizarCore.handle.stashRoomFromRelayBaseUrl(relayBaseUrl)
+            withCore { core -> core.stashRoomFromRelayBaseUrl(relayBaseUrl) }
     }
 }
 
@@ -171,8 +170,10 @@ object StashEnvelope {
         is FfiException.StashMalformedEnvelope -> StashException.MalformedEnvelope
         is FfiException.StashUnsupportedVersion -> StashException.UnsupportedVersion
         is FfiException.StashAuthenticationFailed -> StashException.AuthenticationFailed
-        is FfiException.BadPayload -> StashException.CryptoUnavailable
-        else -> StashException.MalformedEnvelope
+        // A malformed local key/nonce or any unexpected bridge failure is a local
+        // capability problem, never a malformed wire envelope: the letter must be
+        // kept (deferred), not permanently retired.
+        else -> StashException.CryptoUnavailable
     }
 }
 
@@ -428,8 +429,10 @@ class StashClient(
         if (response.status !in 200..299) throw StashException.HttpStatus(response.status)
         if (response.body.size > STASH_MAX_RESPONSE_BYTES) throw StashException.ResponseTooLarge
         val entries = try {
-            MizarCore.handle.stashParsePullResponse(response.body.toString(Charsets.UTF_8))
-        } catch (_: FfiException) {
+            withCore { core ->
+                core.stashParsePullResponse(response.body.toString(Charsets.UTF_8))
+            }
+        } catch (_: me.shirazu.mizar.kit.core.MizarCoreException) {
             throw StashException.MalformedResponse
         }
         return StashPullResult.Bundles(

@@ -211,14 +211,15 @@ object StashCache {
         )
     }
 
-    /** Drop inferred rows once the host lists them. */
-    fun pruneIndex(state: StashCacheState, knownHostSessionIds: Set<String>): StashCacheState {
-        // Keep the Android host+epoch+ACK state shape; the overlay path is the
-        // shared kernel rule for which rows the host now owns.
-        return state.copy(
-            sessionIndex = state.sessionIndex.filterNot { it.sessionId in knownHostSessionIds },
-        )
-    }
+    /**
+     * Drop inferred rows once the host lists them.
+     *
+     * `Mizar-Core` has no entry point for Android's persisted host+epoch index
+     * shape (`replays` + `pendingAcks`); this filter is the shell's own state
+     * transition, not a duplicate of the kernel's overlay merge rule.
+     */
+    fun pruneIndex(state: StashCacheState, knownHostSessionIds: Set<String>): StashCacheState =
+        state.copy(sessionIndex = state.sessionIndex.filterNot { it.sessionId in knownHostSessionIds })
 
     /** All inferred rows still inside the relay's seven-day window. */
     fun indexRows(state: StashCacheState, now: Long = System.currentTimeMillis()): List<StashIndexEntry> =
@@ -247,14 +248,10 @@ object StashCache {
         if (inferred.isEmpty()) return hostRows
         val hostJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), hostRows)
         val overlayJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), inferred)
-        val mergedJson = runCatching {
-            me.shirazu.mizar.kit.core.withCore { core ->
-                core.stashOverlayMergedListJson(hostJson, overlayJson)
-            }
-        }.getOrNull() ?: return (hostRows + inferred).sortedByDescending { it.updatedAt }
-        return runCatching {
-            WIRE_JSON.decodeFromString(ListSerializer(SessionRow.serializer()), mergedJson)
-        }.getOrDefault(hostRows + inferred)
+        val mergedJson = withCore { core ->
+            core.stashOverlayMergedListJson(hostJson, overlayJson)
+        }
+        return WIRE_JSON.decodeFromString(ListSerializer(SessionRow.serializer()), mergedJson)
     }
 
     /** Inferred rows without a need to reconstruct the host's rows first. */

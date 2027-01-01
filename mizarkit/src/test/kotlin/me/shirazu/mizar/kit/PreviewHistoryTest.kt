@@ -74,6 +74,28 @@ class PreviewHistoryTest {
     }
 
     @Test
+    fun `a custom file store limit still truncates newest-first like the old store`() {
+        val directory = Files.createTempDirectory("mizar-preview-history-limit").toFile()
+        try {
+            val indexFile = File(directory, "index.json")
+            val store = PreviewHistoryStore.file(indexFile, limit = 2)
+            store.remember(target("s", "a.md"), 100L)
+            store.remember(target("s", "b.md"), 200L)
+            store.remember(target("s", "c.md"), 300L)
+            assertEquals(listOf("c.md", "b.md"), store.list("s").map { it.target.path })
+            assertEquals("c.md", store.last("s")?.path)
+
+            val reopened = PreviewHistoryStore.file(indexFile, limit = 2)
+            assertEquals(listOf("c.md", "b.md"), reopened.list("s").map { it.target.path })
+
+            val zero = PreviewHistoryStore.file(indexFile, limit = 0)
+            assertTrue(zero.list("s").isEmpty())
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `removing one id leaves the rest of the session`() {
         val store = PreviewHistoryStore()
         store.remember(target("s", "a.md"), 1L)

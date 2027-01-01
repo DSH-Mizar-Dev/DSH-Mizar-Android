@@ -914,6 +914,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         dictation.close()
         localEnhancementModel.close()
+        previewHistoryStore.close()
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
         monitor.stopConnectionWatch()
@@ -3742,15 +3743,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 workspacePaths = workspacePaths.distinct(),
                 updatedAtMillis = now,
             )
-            // Let the shared directory snapshot own the normalized rows while the
-            // shell preserves its agent-scoped storage key and epoch milliseconds.
-            val persisted = DirectoryCore().let { directory ->
-                directory.adoptIndex(local, now)
-                directory.currentIndex(host.hostId, now)?.copy(
-                    storageKey = storageKey,
-                    updatedAtMillis = local.updatedAtMillis,
-                ) ?: local
-            }
+            // The shared directory core owns normalized rows; the shell keeps its
+            // agent-scoped storage key and epoch milliseconds.
+            val persisted = DirectoryCore.shared.adoptAndReadIndex(local, now)
             indexStore.save(persisted)
         }.onFailure { note("agent directory cache write failed: ${it.message}") }
     }
@@ -7325,7 +7320,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The `{"sessionId": ...}` payload shared by session-only requests. */
     private fun sessionPayload(sessionId: String): JsonObject =
         parseCoreObject(withCore { core -> core.sessionIdJson(sessionId) })
-            ?: payload("sessionId" to jsonString(sessionId))
+            ?: throw IllegalStateException("Mizar-Core produced an invalid sessionId payload")
 
     /**
      * The address every page read starts with.

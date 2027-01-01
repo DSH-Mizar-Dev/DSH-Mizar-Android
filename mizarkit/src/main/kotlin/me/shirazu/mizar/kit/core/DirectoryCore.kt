@@ -25,8 +25,14 @@ import uniffi.mizar_ffi.SessionDirectoryCore
  * adapter translates dates and workspace shapes at the boundary and keeps the
  * stored file format intact.
  */
-class DirectoryCore {
+class DirectoryCore : AutoCloseable {
     private val core = SessionDirectoryCore()
+    private val lock = Any()
+
+    /** Release the native directory state owned by this adapter. */
+    override fun close() {
+        core.close()
+    }
 
     fun snapshot(): DirectorySnapshotInfo = core.snapshot()
 
@@ -38,11 +44,34 @@ class DirectoryCore {
     fun setHostId(hostId: String): DirectorySnapshotInfo = core.setHostId(hostId)
 
     fun adoptIndex(index: SessionIndex, nowMillis: Long): DirectorySnapshotInfo =
-        core.adoptIndex(index.toCoreIndexJson(), coreReferenceSeconds(nowMillis))
+        synchronized(lock) {
+            core.adoptIndex(index.toCoreIndexJson(), coreReferenceSeconds(nowMillis))
+        }
 
-    fun currentIndex(hostId: String, nowMillis: Long): SessionIndex? = runCatching {
-        decodeCoreIndex(core.currentIndexJson(hostId, coreReferenceSeconds(nowMillis)))
-    }.getOrNull()
+    /**
+     * Adopt one shell index into the kernel and read the kernel's persisted view.
+     *
+     * The kernel is the single owner of directory state; callers share [shared]
+     * instead of creating a throwaway adapter on every save. The shell's
+     * agent-scoped storage key is reattached because it is not part of the
+     * kernel index shape.
+     */
+    fun adoptAndReadIndex(index: SessionIndex, nowMillis: Long): SessionIndex = synchronized(lock) {
+        core.adoptIndex(index.toCoreIndexJson(), coreReferenceSeconds(nowMillis))
+        val current = decodeCoreIndex(
+            core.currentIndexJson(index.hostId, coreReferenceSeconds(nowMillis)),
+        )
+        current?.copy(
+            storageKey = index.storageKey,
+            updatedAtMillis = index.updatedAtMillis,
+        ) ?: index
+    }
+
+    fun currentIndex(hostId: String, nowMillis: Long): SessionIndex? = synchronized(lock) {
+        runCatching {
+            decodeCoreIndex(core.currentIndexJson(hostId, coreReferenceSeconds(nowMillis)))
+        }.getOrNull()
+    }
 
     fun setHostRows(rows: List<SessionRow>): DirectorySnapshotInfo =
         core.setHostRows(rowsJson(rows))
@@ -121,15 +150,38 @@ class DirectoryCore {
         WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), rows)
 
     companion object {
-        /** `SessionIndex` epoch milliseconds to Swift reference-date seconds. */
+        /** The process-wide directory adapter; state lives in its kernel core. */
+        val shared: DirectoryCore by lazy { DirectoryCore() }
+
+        /** 1970-01-01 to Swift's 2001-01-01 reference date, in milliseconds. */
+        private const val REFERENCE_OFFSET_MILLIS: Long = 978_307_200_000L
+
+        /**
+         * `SessionIndex` epoch milliseconds to Swift reference-date seconds.
+         *
+         * Subtract the exact integer offset first so every epoch millisecond is
+         * exactly representable in the integer part of the Double; doing
+         * `epochMillis / 1000.0 - 978_307_200.0` loses a millisecond on round-trip
+         * once the hardware float rounds near 2026.
+         */
         fun coreReferenceSeconds(epochMillis: Long): Double =
-            epochMillis / 1000.0 - 978_307_200.0
+            (epochMillis - REFERENCE_OFFSET_MILLIS) / 1000.0
 
         fun coreReferenceSecondsNow(): Double =
             coreReferenceSeconds(System.currentTimeMillis())
 
+        /**
+         * Swift reference-date seconds back to epoch milliseconds.
+         *
+         * Rounds instead of truncating: a reference-second Double near 2026 is
+         * ~7.2e8, so multiplying back can land 0.0001 ms below the integer.
+         */
         fun epochMillis(referenceSeconds: Double): Long =
-            ((referenceSeconds + 978_307_200.0) * 1000.0).toLong()
+            if (!referenceSeconds.isFinite()) {
+                0L
+            } else {
+                Math.round(referenceSeconds * 1000.0) + REFERENCE_OFFSET_MILLIS
+            }
 
         /** The shared kernel's legacy merge, expressed over the Android model. */
         fun mergeLegacy(

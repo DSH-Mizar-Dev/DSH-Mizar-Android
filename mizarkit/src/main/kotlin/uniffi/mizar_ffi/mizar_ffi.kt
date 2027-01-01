@@ -4298,7 +4298,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_mizar_ffi_checksum_method_corehandle_reconnect_routes() != 28120.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_mizar_ffi_checksum_method_corehandle_recorded() != 47573.toShort()) {
+    if (lib.uniffi_mizar_ffi_checksum_method_corehandle_recorded() != 13188.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_mizar_ffi_checksum_method_corehandle_relay_alternate() != 48348.toShort()) {
@@ -7050,7 +7050,8 @@ public interface CoreHandleInterface {
     fun `reconnectRoutes`(`endpoints`: List<RouteEndpoint>, `active`: RouteEndpoint?, `tryingEveryRoute`: kotlin.Boolean, `preferringRelay`: kotlin.Boolean, `allowingLocalNetwork`: kotlin.Boolean, `allowingDirectPath`: kotlin.Boolean): List<RouteEndpoint>
     
     /**
-     * Commands accepted so far, in order. Empty sends are absent.
+     * Commands accepted so far, in order, bounded to the newest 256.
+     * Empty sends are absent. Secret-bearing fields are redacted.
      */
     fun `recorded`(): List<kotlin.String>
     
@@ -10178,7 +10179,8 @@ open class CoreHandle: Disposable, AutoCloseable, CoreHandleInterface
 
     
     /**
-     * Commands accepted so far, in order. Empty sends are absent.
+     * Commands accepted so far, in order, bounded to the newest 256.
+     * Empty sends are absent. Secret-bearing fields are redacted.
      */override fun `recorded`(): List<kotlin.String> {
             return FfiConverterSequenceString.lift(
     callWithPointer {

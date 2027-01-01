@@ -44,8 +44,8 @@ internal class SessionIndexCoordinator(
     private val openSession: (String) -> Unit,
 ) {
 
-    /** The shared directory state for the persisted index. */
-    private val directory = DirectoryCore()
+    /** The shared directory core owns persisted-index state for the process. */
+    private val directory: DirectoryCore = DirectoryCore.shared
 
     /** Whether the one-time restore has already had its chance this process. */
     private var restoredOnce = false
@@ -86,21 +86,16 @@ internal class SessionIndexCoordinator(
     suspend fun persist() {
         val current = store.state.value
         val host = current.host ?: return
+        val now = System.currentTimeMillis()
         val fallback = SessionIndex(
             hostId = host.hostId,
             storageKey = host.storageKey,
             sessions = current.sessions,
             titles = current.titles,
             workspacePaths = current.workspacePaths.toList(),
+            updatedAtMillis = now,
         )
-        val persisted = runCatching {
-            val now = System.currentTimeMillis()
-            directory.adoptIndex(fallback, now)
-            directory.currentIndex(host.hostId, now)?.copy(
-                storageKey = host.storageKey,
-                updatedAtMillis = fallback.updatedAtMillis,
-            )
-        }.getOrNull() ?: fallback
+        val persisted = directory.adoptAndReadIndex(fallback, now)
         indexStore.save(persisted)
     }
 

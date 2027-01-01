@@ -1,56 +1,56 @@
 package me.shirazu.mizar.kit
 
-import me.shirazu.mizar.kit.core.withCore
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import me.shirazu.mizar.kit.core.MizarCore
-import uniffi.mizar_ffi.RelayTierCore
+import java.net.URI
 
 /**
- * The public relays and how a pairing moves between them.
+ * The two public relays, and how a pairing moves between them.
  *
- * The origin rules and the process-wide self-hosted override live in
- * `Mizar-Core`'s `RelayTierCore`; this object keeps the Kotlin surface the app
- * already calls. From 0.9.9 every plan uses the account relay; the free relay
- * stays recognised so an old stored URL can still be repaired.
+ * A paid account's tunnel belongs on the account relay; a free account's on the
+ * free relay. The host cannot know which one a phone's account is — it has no
+ * account identity — so the phone asks the host to move (`relay.set`) and keeps
+ * the base URL it stores in [PairedHost.baseUrl] in step with the answer.
+ *
+ * Two rules keep that safe:
+ *
+ *  1. **Only these two origins are selectable.** The host owns the same allowlist;
+ *     this side never asks for anywhere else, and a self-hosted relay never moves.
+ *  2. **The room is in the path, not the origin.** Moving relays keeps `/r/<room>`
+ *     and only swaps the scheme and host, which is what lets an old stored URL be
+ *     repaired by trying the other relay with the same room.
  */
 object RelayTier {
-
-    private val core: RelayTierCore by lazy { RelayTierCore() }
 
     /** The free relay's origin. */
     const val FREE_BASE_URL = "https://dshmizar.shirazu-nagisa.com"
 
-    /** The account relay on its historical port, kept so old pairings stay repairable. */
-    const val PAID_BASE_URL = "https://dshmizar-1.shirazu-nagisa.com:8443"
-
-    /** The origin every current account uses. */
-    const val UNIFIED_BASE_URL = "https://dshmizar-1.shirazu-nagisa.com"
+    /** The account (paid) relay's origin. */
+    const val PAID_BASE_URL = "https://dshmizar-1.shirazu-nagisa.com"
 
     /** The origin the tunnel should use for an account. */
-    fun baseUrl(paid: Boolean): String = core.baseUrl(paid)
+    fun baseUrl(paid: Boolean): String = if (paid) PAID_BASE_URL else FREE_BASE_URL
 
-    /** Set or clear the self-hosted origin override. */
-    fun setCustomOrigin(origin: String?) = core.setCustomOrigin(origin)
-
-    /** The configured self-hosted origin, if any. */
-    fun customOrigin(): String? = core.customOrigin()
-
-    /** Whether an origin or room URL belongs to the configured self-hosted relay. */
-    fun isSelfHosted(value: String): Boolean = core.isSelfHosted(value)
-
-    /** Whether an origin is one of the public relays. */
-    fun isPublicRelay(value: String): Boolean = core.isPublicRelay(value)
+    /** Whether an origin is one of the two public relays. */
+    fun isPublicRelay(value: String): Boolean =
+        canonicalOrigin(value) == FREE_BASE_URL || canonicalOrigin(value) == PAID_BASE_URL
 
     /** Whether an origin is the account relay. */
-    fun isPaidRelay(value: String): Boolean = core.isPaidRelay(value)
+    fun isPaidRelay(value: String): Boolean = canonicalOrigin(value) == PAID_BASE_URL
 
     /**
      * The scheme-and-host of a URL, lowercased, without a trailing slash.
      *
      * @returns the origin, or `null` when it does not parse or is not HTTP(S).
      */
-    fun canonicalOrigin(value: String): String? = withCore { it.relayCanonicalOrigin(value) }
+    fun canonicalOrigin(value: String): String? {
+        val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "https" && scheme != "http") return null
+        val host = uri.host?.lowercase() ?: return null
+        val port = if (uri.port > 0) ":${uri.port}" else ""
+        return "$scheme://$host$port"
+    }
 
     /**
      * The other public relay, preserving the room path.
@@ -59,7 +59,16 @@ object RelayTier {
      * moved while the phone was offline. A URL outside the two public relays has no
      * alternate: a self-hosted relay is the only place that host can be.
      */
-    fun alternate(baseUrl: String): String? = withCore { it.relayAlternate(baseUrl) }
+    fun alternate(baseUrl: String): String? {
+        val origin = canonicalOrigin(baseUrl) ?: return null
+        val other = when (origin) {
+            FREE_BASE_URL -> PAID_BASE_URL
+            PAID_BASE_URL -> FREE_BASE_URL
+            else -> return null
+        }
+        val path = runCatching { URI(baseUrl.trim()).rawPath }.getOrNull().orEmpty()
+        return other + path
+    }
 
     /**
      * Rebase a room URL onto another relay origin, preserving its path.
@@ -68,8 +77,13 @@ object RelayTier {
      * @param ontoOrigin the relay origin to move it to.
      * @returns the room URL under that origin, or `null` when either does not parse.
      */
-    fun rebased(baseUrl: String, ontoOrigin: String): String? = withCore { core ->
-        core.relayRebased(baseUrl = baseUrl, origin = ontoOrigin)
+    fun rebased(baseUrl: String, ontoOrigin: String): String? {
+        val uri = runCatching { URI(baseUrl.trim()) }.getOrNull() ?: return null
+        val origin = runCatching { URI(ontoOrigin.trim()) }.getOrNull() ?: return null
+        val scheme = origin.scheme ?: return null
+        val host = origin.host ?: return null
+        val port = if (origin.port > 0) ":${origin.port}" else ""
+        return "$scheme://$host$port${uri.rawPath.orEmpty()}"
     }
 }
 

@@ -36,8 +36,13 @@ object MizarCore {
 
     /** Replace the shared handle (tests, or a fresh core after sign-out). */
     fun install(replacement: CoreHandle) {
-        synchronized(this) {
+        val previous = synchronized(this) {
+            val old = installed
             installed = replacement
+            old
+        }
+        if (previous != null && previous !== replacement) {
+            previous.close()
         }
     }
 
@@ -46,6 +51,16 @@ object MizarCore {
         val fresh = CoreHandle()
         install(fresh)
         return fresh
+    }
+
+    /** Release the installed handle, if any, and leave the bridge empty. */
+    fun close() {
+        val previous = synchronized(this) {
+            val old = installed
+            installed = null
+            old
+        }
+        previous?.close()
     }
 
     /**

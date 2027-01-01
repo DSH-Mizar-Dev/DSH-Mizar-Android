@@ -16,9 +16,9 @@ import org.junit.jupiter.api.Test
 class RelayTierTest {
 
     @Test
-    fun `every plan uses the account relay from 0_9_9`() {
-        assertEquals(RelayTier.UNIFIED_BASE_URL, RelayTier.baseUrl(paid = true))
-        assertEquals(RelayTier.UNIFIED_BASE_URL, RelayTier.baseUrl(paid = false))
+    fun `the plan picks the relay`() {
+        assertEquals(RelayTier.PAID_BASE_URL, RelayTier.baseUrl(paid = true))
+        assertEquals(RelayTier.FREE_BASE_URL, RelayTier.baseUrl(paid = false))
     }
 
     @Test
@@ -50,12 +50,12 @@ class RelayTierTest {
     @Test
     fun `the alternate keeps the room`() {
         assertEquals(
-            "https://dshmizar-1.shirazu-nagisa.com:8443/r/ROOM",
+            "https://dshmizar-1.shirazu-nagisa.com/r/ROOM",
             RelayTier.alternate("https://dshmizar.shirazu-nagisa.com/r/ROOM"),
         )
         assertEquals(
             "https://dshmizar.shirazu-nagisa.com/r/ROOM",
-            RelayTier.alternate("https://dshmizar-1.shirazu-nagisa.com:8443/r/ROOM"),
+            RelayTier.alternate("https://dshmizar-1.shirazu-nagisa.com/r/ROOM"),
         )
     }
 

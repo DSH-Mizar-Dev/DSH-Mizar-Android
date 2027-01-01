@@ -1,5 +1,6 @@
 package me.shirazu.mizar.kit.net
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -10,6 +11,8 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import me.shirazu.mizar.kit.core.MizarCore
 import me.shirazu.mizar.kit.core.MizarCoreException
@@ -80,8 +83,9 @@ class MizarNetUdpEngine(
     private val bindHost: String = "0.0.0.0",
 ) : MizarNetEngine {
 
-    private val core: PunchEngineCore = identity.makeEngine(policy)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var core: PunchEngineCore = identity.makeEngine(policy)
+    private var coreClosed = false
+    private var scope: CoroutineScope? = null
     private val random = SecureRandom()
     private val incoming = Channel<MizarNetStream>(Channel.UNLIMITED)
     private val known = java.util.concurrent.ConcurrentHashMap.newKeySet<ULong>()
@@ -95,51 +99,89 @@ class MizarNetUdpEngine(
     @Volatile
     private var socket: MizarNetUdpSocket? = null
 
+    private val dialLock = Any()
     private var dialDeferred: CompletableDeferred<ULong>? = null
+    private val dialMutex = Mutex()
     private val clockOrigin = System.nanoTime()
+
+    private fun <T> coreCall(block: PunchEngineCore.() -> T): T = try {
+        core.block()
+    } catch (error: FfiException) {
+        throw MizarCoreException(error, MizarCore.kindOf(error))
+    }
 
     private fun nowMs(): ULong = ((System.nanoTime() - clockOrigin) / 1_000_000L).toULong()
 
     override suspend fun start() {
         if (started) return
+        if (coreClosed) {
+            core = identity.makeEngine(policy)
+            coreClosed = false
+        }
         val udp = MizarNetUdpSocket(bindHost, 0)
         socket = udp
         started = true
-        core.setLocalAddress(udp.localHost, udp.localPort.toUShort())
-        val resolved = resolveStunServers(stunServers)
-        core.setStunServers(resolved)
-        pushRandomStunTransactions(resolved.size)
-        val hosts = hostAddresses()
+        val activeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope = activeScope
         try {
-            core.start(nowMs(), hosts)
-        } catch (_: FfiException) {
-            // An engine that cannot start exposes the failure through dial.
-        }
-        scope.launch {
-            udp.receiveLoop(this) { datagram ->
-                core.pushInbound(nowMs(), datagram.host, datagram.port.toUShort(), datagram.bytes)
-                drainOutbound()
-                deliverSessionOutput()
+            core.setLocalAddress(udp.localHost, udp.localPort.toUShort())
+            val resolved = resolveStunServers(stunServers)
+            core.setStunServers(resolved)
+            pushRandomStunTransactions(resolved.size)
+            val hosts = hostAddresses()
+            coreCall { start(nowMs(), hosts) }
+            activeScope.launch {
+                udp.receiveLoop(this) { datagram ->
+                    try {
+                        core.pushInbound(nowMs(), datagram.host, datagram.port.toUShort(), datagram.bytes)
+                        drainOutbound()
+                        deliverSessionOutput()
+                    } catch (_: Throwable) {
+                        // Socket I/O failures end through shutdown/receive; do not
+                        // crash the receive coroutine silently on a closed core.
+                    }
+                }
             }
-        }
-        scope.launch {
-            while (isActive && started) {
-                delay(10)
-                pump()
+            activeScope.launch {
+                while (isActive && started) {
+                    delay(10)
+                    pump()
+                }
             }
-        }
-        if (resolved.isNotEmpty()) {
-            val deadline = System.currentTimeMillis() + policy.stunBudgetMs.toLong() + 200L
-            while (core.gathering(nowMs()) && System.currentTimeMillis() < deadline) {
-                delay(5)
+            if (resolved.isNotEmpty()) {
+                val deadline = System.currentTimeMillis() + policy.stunBudgetMs.toLong() + 200L
+                while (started && core.gathering(nowMs()) && System.currentTimeMillis() < deadline) {
+                    delay(5)
+                }
             }
+        } catch (error: Throwable) {
+            started = false
+            scope = null
+            activeScope.cancel()
+            udp.close()
+            socket = null
+            runCatching { core.shutdown() }
+            throw error
         }
     }
 
     override suspend fun shutdown() {
-        if (!started) return
+        if (!started) {
+            if (!coreClosed) {
+                runCatching { core.shutdown() }
+                runCatching { core.close() }
+                coreClosed = true
+            }
+            return
+        }
         started = false
-        scope.cancel()
+        val activeScope = scope
+        scope = null
+        activeScope?.cancel()
+        synchronized(dialLock) {
+            dialDeferred?.completeExceptionally(CancellationException("the MizarNet engine shut down"))
+            dialDeferred = null
+        }
         for (id in known) finishStream(id)
         known.clear()
         closedStreams.clear()
@@ -149,31 +191,41 @@ class MizarNetUdpEngine(
         drainOutbound()
         socket?.close()
         socket = null
+        core.close()
+        coreClosed = true
     }
 
     override suspend fun dial(ticket: MizarNetTicket, timeoutMillis: Long): MizarNetStream {
         check(started) { "the MizarNet engine is not started" }
-        pushRandomEntropy()
-        val hints = ticket.direct.mapNotNull(::parseHostPort)
-        val existing = try {
-            core.beginDial(
-                nowMs(),
-                ticket.endpointId,
-                hints,
-                timeoutMillis.coerceAtLeast(1L).toULong(),
-            )
-        } catch (error: FfiException) {
-            throw MizarCoreException(error, MizarCore.kindOf(error))
+        return dialMutex.withLock {
+            pushRandomEntropy()
+            val hints = ticket.direct.mapNotNull(::parseHostPort)
+            val existing = coreCall {
+                beginDial(
+                    nowMs(),
+                    ticket.endpointId,
+                    hints,
+                    timeoutMillis.coerceAtLeast(1L).toULong(),
+                )
+            }
+            if (existing != null) return@withLock registerStream(existing)
+            val deferred = CompletableDeferred<ULong>()
+            synchronized(dialLock) {
+                check(dialDeferred == null) { "another MizarNet dial is already in progress" }
+                dialDeferred = deferred
+            }
+            val outcome = try {
+                withTimeoutOrNull(timeoutMillis.coerceAtLeast(1L) + 500L) { deferred.await() }
+            } finally {
+                synchronized(dialLock) {
+                    if (dialDeferred === deferred) dialDeferred = null
+                }
+            }
+            if (outcome == null) {
+                throw IllegalStateException("the MizarNet dial timed out")
+            }
+            registerStream(outcome)
         }
-        if (existing != null) return registerStream(existing)
-        val deferred = CompletableDeferred<ULong>()
-        dialDeferred = deferred
-        val outcome = withTimeoutOrNull(timeoutMillis + 500L) { deferred.await() }
-        dialDeferred = null
-        if (outcome == null) {
-            throw IllegalStateException("the MizarNet dial timed out")
-        }
-        return registerStream(outcome)
     }
 
     override fun incomingStreams(): Channel<MizarNetStream> = incoming
@@ -201,7 +253,7 @@ class MizarNetUdpEngine(
         drainOutbound()
         while (true) {
             val outcome = core.takeOutcome() ?: break
-            val deferred = dialDeferred
+            val deferred = synchronized(dialLock) { dialDeferred }
             when (outcome) {
                 is DialOutcomeInfo.Connected -> deferred?.complete(outcome.connectionId)
                 is DialOutcomeInfo.Failed -> deferred?.completeExceptionally(
@@ -250,7 +302,7 @@ class MizarNetUdpEngine(
                 core.send(connectionId, data, nowMs())
             } catch (error: FfiException) {
                 finishStream(connectionId)
-                throw IllegalStateException("the MizarNet stream is closed", error)
+                throw MizarCoreException(error, MizarCore.kindOf(error))
             }
             drainOutbound()
         }
@@ -310,13 +362,13 @@ class MizarNetUdpEngine(
         for (byte in id) value = (value shl 8) or (byte.toInt() and 0xff).toULong()
         core.pushConnectionId(value)
         val secret = ByteArray(32).also(random::nextBytes)
-        runCatching { core.pushEphemeralSecret(secret) }
+        coreCall { pushEphemeralSecret(secret) }
     }
 
     private fun pushRandomStunTransactions(count: Int) {
         repeat(count) {
             val id = ByteArray(12).also(random::nextBytes)
-            runCatching { core.pushStunTransaction(id) }
+            coreCall { pushStunTransaction(id) }
         }
     }
 

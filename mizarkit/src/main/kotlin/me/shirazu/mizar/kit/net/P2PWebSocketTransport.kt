@@ -1,5 +1,6 @@
 package me.shirazu.mizar.kit.net
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +12,7 @@ import me.shirazu.mizar.kit.WebSocketTransport
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 /** The `mizar-net://dial?t=<ticket>` URL form. */
 object MizarNetDialUrl {
@@ -67,6 +69,7 @@ class P2PWebSocketTransport(
     private var stream: MizarNetStream? = null
     private var signalingSession: AutoCloseable? = null
     private var incomingScope: CoroutineScope? = null
+    private val acceptedStreams = ConcurrentHashMap.newKeySet<MizarNetStream>()
 
     @Volatile
     private var closed = false
@@ -87,36 +90,71 @@ class P2PWebSocketTransport(
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             incomingScope = scope
             scope.launch {
-                for (incoming in created.incomingStreams()) {
-                    // A dialer uses the stream it opened; an accepted stream is
-                    // kept alive until close so the peer's close is observed.
-                    if (closed) incoming.close()
+                try {
+                    for (incoming in created.incomingStreams()) {
+                        if (closed) {
+                            runCatching { incoming.close() }
+                        } else {
+                            acceptedStreams.add(incoming)
+                            if (closed && acceptedStreams.remove(incoming)) {
+                                runCatching { incoming.close() }
+                            }
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // The engine owns the channel; a closed channel ends the
+                    // accept loop. Any real socket error is observed by dial or
+                    // receive() on the stream this transport carries.
                 }
             }
             stream = created.dial(ticket)
         } catch (error: Throwable) {
-            runCatching { created.shutdown() }
-            engine = null
+            cleanupFailedConnect(created)
             throw error
         }
     }
 
+    private suspend fun cleanupFailedConnect(created: MizarNetEngine) {
+        stream?.let { active -> runCatching { active.close() } }
+        stream = null
+        incomingScope?.cancel()
+        incomingScope = null
+        closeAcceptedStreams()
+        signalingSession?.let { session -> runCatching { session.close() } }
+        signalingSession = null
+        drainAccepted(created)
+        runCatching { created.shutdown() }
+        engine = null
+    }
+
+    private suspend fun drainAccepted(source: MizarNetEngine) {
+        val channel = source.incomingStreams()
+        while (true) {
+            val incoming = channel.tryReceive().getOrNull() ?: break
+            runCatching { incoming.close() }
+        }
+    }
+
+    private suspend fun closeAcceptedStreams() {
+        val accepted = acceptedStreams.toList()
+        acceptedStreams.clear()
+        accepted.forEach { stream -> runCatching { stream.close() } }
+    }
+
     override suspend fun send(text: String) {
         val active = stream ?: throw MizarError("SOCKET_CLOSED", "the socket is not open", retryable = true)
-        try {
-            active.send(text.toByteArray(Charsets.UTF_8))
-        } catch (error: Throwable) {
-            throw MizarError("SOCKET_CLOSED", "the socket is not open", retryable = true)
-        }
+        active.send(text.toByteArray(Charsets.UTF_8))
     }
 
     override suspend fun receiveMessage(): Incoming? {
         val active = stream ?: return null
-        val bytes = runCatching { active.receive() }.getOrNull() ?: return null
-        val text = runCatching { bytes.toString(Charsets.UTF_8) }.getOrNull()
-        val first = text?.firstOrNull { !it.isWhitespace() }
+        val bytes = active.receive() ?: return null
+        val text = bytes.toString(Charsets.UTF_8)
+        val first = text.firstOrNull { !it.isWhitespace() }
         return if (first == '{') {
-            Incoming.Text(text!!)
+            Incoming.Text(text)
         } else {
             Incoming.Binary(bytes)
         }
@@ -137,6 +175,8 @@ class P2PWebSocketTransport(
         closed = true
         runCatching { stream?.close() }
         stream = null
+        closeAcceptedStreams()
+        engine?.let { active -> drainAccepted(active) }
         runCatching { signalingSession?.close() }
         signalingSession = null
         runCatching { engine?.shutdown() }

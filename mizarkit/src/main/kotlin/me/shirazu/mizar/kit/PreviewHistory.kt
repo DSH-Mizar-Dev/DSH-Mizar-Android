@@ -137,7 +137,7 @@ class FilePreviewHistoryStorage(private val file: File) : PreviewHistoryStorage 
 class PreviewHistoryStore(
     private val storage: PreviewHistoryStorage = InMemoryPreviewHistoryStorage(),
     private val limit: Int = LIMIT,
-) {
+) : AutoCloseable {
     /**
      * Callback-based construction, for callers that already have simple file
      * helpers rather than a [PreviewHistoryStorage] object.
@@ -157,6 +157,17 @@ class PreviewHistoryStore(
     private val core = PreviewHistoryCore()
     private var loaded = false
 
+    /**
+     * Bounded projection cache so the preview sheet can call [list]/[last] while
+     * composing or scrolling without crossing FFI on every frame. Every mutation
+     * invalidates the affected session (or clears all on forgetAll).
+     */
+    private val listCache = object : LinkedHashMap<String, List<PreviewHistoryItem>>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<PreviewHistoryItem>>?,
+        ): Boolean = size > MAX_CACHED_SESSIONS
+    }
+
     /** What a session was last showing, or `null` when nothing has been opened there. */
     @Synchronized
     fun last(sessionId: String): PreviewTarget? = list(sessionId).firstOrNull()?.target
@@ -165,10 +176,28 @@ class PreviewHistoryStore(
     @Synchronized
     fun list(sessionId: String): List<PreviewHistoryItem> {
         ensureLoaded()
-        // The core owns membership, dedupe and the 50-row cap; Android's UI has
-        // always shown the newest viewedAt first even if an older timestamp is
-        // remembered later, so keep that projection stable here.
-        return decodeItems(core.listJson(sessionId)).sortedByDescending { it.viewedAt }
+        listCache[sessionId]?.let { return it }
+        return readSession(sessionId)
+    }
+
+    private fun readSession(sessionId: String): List<PreviewHistoryItem> {
+        // The core owns membership and dedupe; Android's UI has always shown the
+        // newest viewedAt first even if an older timestamp is remembered later, so
+        // keep that projection stable here, then apply the store's configured cap.
+        val ordered = decodeItems(core.listJson(sessionId)).sortedByDescending { it.viewedAt }
+        val kept = if (ordered.size > limit) {
+            val keep = ordered.take(limit.coerceAtLeast(0))
+            ordered.drop(keep.size).forEach { extra -> core.remove(extra.id, sessionId) }
+            keep
+        } else {
+            ordered
+        }
+        listCache[sessionId] = kept
+        return kept
+    }
+
+    private fun invalidate(sessionId: String) {
+        listCache.remove(sessionId)
     }
 
     /**
@@ -188,6 +217,10 @@ class PreviewHistoryStore(
             detail = target.detail,
             viewedAtMs = at,
         )
+        invalidate(target.sessionId)
+        // Re-read so a custom `limit` smaller than the core's cap is enforced in
+        // the kernel before the index is written.
+        readSession(target.sessionId)
         writeAll()
     }
 
@@ -196,7 +229,10 @@ class PreviewHistoryStore(
     fun remove(id: String, sessionId: String): Boolean {
         ensureLoaded()
         val removed = core.remove(id, sessionId)
-        if (removed) writeAll()
+        if (removed) {
+            invalidate(sessionId)
+            writeAll()
+        }
         return removed
     }
 
@@ -210,6 +246,7 @@ class PreviewHistoryStore(
     @Synchronized
     fun forget(sessionId: String) {
         ensureLoaded()
+        invalidate(sessionId)
         if (core.clearSession(sessionId)) writeAll()
     }
 
@@ -218,7 +255,14 @@ class PreviewHistoryStore(
     fun forgetAll() {
         ensureLoaded()
         core.forgetAll()
+        listCache.clear()
         runCatching { storage.remove() }
+    }
+
+    /** Release the native preview-history core owned by this store. */
+    @Synchronized
+    override fun close() {
+        core.close()
     }
 
     private fun ensureLoaded() {
@@ -240,7 +284,13 @@ class PreviewHistoryStore(
                 )
             }
         }
-        if (decoded.migratedFromLegacy) writeAll()
+        var trimmed = false
+        for (sessionId in decoded.entries.keys) {
+            val before = decodeItems(core.listJson(sessionId)).size
+            val after = readSession(sessionId).size
+            if (after < before) trimmed = true
+        }
+        if (decoded.migratedFromLegacy || trimmed) writeAll()
     }
 
     private fun writeAll() {
@@ -271,6 +321,7 @@ class PreviewHistoryStore(
     companion object {
         /** How many opens one session remembers. */
         const val LIMIT: Int = 50
+        private const val MAX_CACHED_SESSIONS: Int = 64
 
         /** A store persisted in [file] through [FilePreviewHistoryStorage]. */
         fun file(file: File, limit: Int = LIMIT): PreviewHistoryStore =
@@ -295,30 +346,30 @@ internal object PreviewHistoryJson {
         for (sessionId in core.sessionIds()) {
             val items = parseCoreArray(core.listJson(sessionId)) ?: continue
             if (items.isEmpty()) continue
-            root[sessionId] = JsonArray(
-                items.mapNotNull { element ->
-                    val obj = element as? JsonObject ?: return@mapNotNull null
-                    val hostId = obj.coreString("hostId") ?: return@mapNotNull null
-                    val path = obj.coreString("path") ?: return@mapNotNull null
-                    val detail = obj.coreString("detail")
-                    val viewedAt = obj["viewedAtMs"]?.let { (it as? JsonPrimitive)?.content?.toLongOrNull() } ?: 0L
-                    val file = buildMap<String, kotlinx.serialization.json.JsonElement> {
-                        put("path", JsonPrimitive(path))
-                        if (detail != null) put("description", JsonPrimitive(detail))
-                    }
-                    val target = buildMap<String, kotlinx.serialization.json.JsonElement> {
-                        put("sessionId", JsonPrimitive(sessionId))
-                        put("hostId", JsonPrimitive(hostId))
-                        put("file", JsonObject(file))
-                    }
-                    JsonObject(
-                        mapOf(
-                            "target" to JsonObject(target),
-                            "viewedAt" to JsonPrimitive(viewedAt),
-                        ),
-                    )
-                },
-            )
+            // Persist newest-viewedAt first, matching the historical Android file.
+            val ordered = items.mapNotNull { element ->
+                val obj = element as? JsonObject ?: return@mapNotNull null
+                val hostId = obj.coreString("hostId") ?: return@mapNotNull null
+                val path = obj.coreString("path") ?: return@mapNotNull null
+                val detail = obj.coreString("detail")
+                val viewedAt = obj["viewedAtMs"]?.let { (it as? JsonPrimitive)?.content?.toLongOrNull() } ?: 0L
+                val file = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                    put("path", JsonPrimitive(path))
+                    if (detail != null) put("description", JsonPrimitive(detail))
+                }
+                val target = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                    put("sessionId", JsonPrimitive(sessionId))
+                    put("hostId", JsonPrimitive(hostId))
+                    put("file", JsonObject(file))
+                }
+                viewedAt to JsonObject(
+                    mapOf(
+                        "target" to JsonObject(target),
+                        "viewedAt" to JsonPrimitive(viewedAt),
+                    ),
+                )
+            }.sortedByDescending { it.first }.map { it.second }
+            root[sessionId] = JsonArray(ordered)
         }
         return JsonObject(root).toString()
     }

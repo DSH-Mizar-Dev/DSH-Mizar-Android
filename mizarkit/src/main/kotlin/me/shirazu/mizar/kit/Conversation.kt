@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.shirazu.mizar.kit.core.DirectoryCore
 import me.shirazu.mizar.kit.core.coreString
 import me.shirazu.mizar.kit.core.parseCoreArray
 import me.shirazu.mizar.kit.core.withCore
@@ -493,13 +494,8 @@ data class ConversationTurn(
         }
 
         /** Every item from both lists, once, in log order. The second list wins on a collision. */
-        fun union(first: List<ConversationItem>, second: List<ConversationItem>): List<ConversationItem> {
-            coreMergedItems(first, second)?.let { return it }
-            val byId = LinkedHashMap<String, ConversationItem>()
-            for (item in first) byId[item.id] = item
-            for (item in second) byId[item.id] = item
-            return byId.values.sortedWith(ConversationItem.PRECEDES)
-        }
+        fun union(first: List<ConversationItem>, second: List<ConversationItem>): List<ConversationItem> =
+            coreMergedItems(first, second)
 
         /**
          * The reason a turn did not finish, when it is one.
@@ -875,14 +871,15 @@ private fun corePlainItems(records: List<JsonElement>): List<ConversationItem>? 
         if (timestamps.containsKey(record.recordId)) return null
         timestamps[record.recordId] = record.timestampMillis
     }
-    val projected = runCatching {
-        withCore { core -> core.conversationItemsJson(JsonArray(records).toString()) }
-    }.getOrNull() ?: return null
-    val array = parseCoreArray(projected) ?: return null
+    val projected = withCore { core -> core.conversationItemsJson(JsonArray(records).toString()) }
+    val array = parseCoreArray(projected)
+        ?: throw IllegalStateException("Mizar-Core returned an invalid conversation item list")
     val out = ArrayList<ConversationItem>(array.size)
     for (element in array) {
-        val obj = element as? JsonObject ?: return null
-        val id = obj.coreString("id") ?: return null
+        val obj = element as? JsonObject
+            ?: throw IllegalStateException("Mizar-Core returned a non-object conversation item")
+        val id = obj.coreString("id")
+            ?: throw IllegalStateException("Mizar-Core returned a conversation item without an id")
         val at = timestamps[id]
         when (val kind = obj.coreString("kind")) {
             "user" -> out += ConversationItem.Message(
@@ -908,56 +905,75 @@ private fun corePlainItems(records: List<JsonElement>): List<ConversationItem>? 
                 message = obj.coreString("message").orEmpty(),
                 atMillis = at,
             )
-            else -> return null
+            else -> throw IllegalStateException("Mizar-Core returned an unknown conversation item kind: $kind")
         }
     }
     return out
 }
 
 /** Fold a fresh page of items into what is already held. */
-fun mergeConversations(cached: List<ConversationItem>, fresh: List<ConversationItem>): List<ConversationItem> {
-    coreMergedItems(cached, fresh)?.let { return it }
-    val byId = LinkedHashMap<String, ConversationItem>()
-    for (item in cached) byId[item.id] = item
-    // Fresh wins on a collision: it is the host's current answer.
-    for (item in fresh) byId[item.id] = item
-    return byId.values.sortedWith(ConversationItem.PRECEDES)
-}
+fun mergeConversations(cached: List<ConversationItem>, fresh: List<ConversationItem>): List<ConversationItem> =
+    coreMergedItems(cached, fresh)
 
 /**
- * Run the merge over the shared item codec when every item is a message/failure
- * without attachments. The kernel computes the union and returns the ids; the
- * original rich shell objects are reattached and ordered with Android's
- * time-first comparator (the kernel's cache codec orders by seq first).
+ * Run the union over the shared item codec. The kernel owns deduplication and
+ * fresh-wins; the original shell objects (including Android's rich tool,
+ * attachment and notice rows the cache codec has no shape for) are reattached by
+ * id and ordered with Android's time-first comparator. A kernel failure
+ * propagates rather than falling back to a second merge implementation.
  */
 private fun coreMergedItems(
     cached: List<ConversationItem>,
     fresh: List<ConversationItem>,
-): List<ConversationItem>? {
-    val cachedJson = coreItemsJson(cached) ?: return null
-    val freshJson = coreItemsJson(fresh) ?: return null
-    val merged = runCatching {
-        withCore { core -> core.mergeConversationsJson(cachedJson, freshJson) }
-    }.getOrNull() ?: return null
-    val array = parseCoreArray(merged) ?: return null
+): List<ConversationItem> {
+    val cachedJson = coreItemsJson(cached)
+    val freshJson = coreItemsJson(fresh)
+    val merged = withCore { core -> core.mergeConversationsJson(cachedJson, freshJson) }
+    val array = parseCoreArray(merged)
+        ?: throw IllegalStateException("Mizar-Core returned an invalid merged conversation")
     val byId = HashMap<String, ConversationItem>(cached.size + fresh.size)
-    for (item in cached) byId[item.id] = item
-    for (item in fresh) byId[item.id] = item
+    // Baseline stable ordering: cached positions first, then fresh new ids,
+    // with fresh objects winning on a collision.
+    val insertionOrder = HashMap<String, Int>(cached.size + fresh.size)
+    var nextIndex = 0
+    for (item in cached) {
+        if (!insertionOrder.containsKey(item.id)) insertionOrder[item.id] = nextIndex++
+        byId[item.id] = item
+    }
+    for (item in fresh) {
+        if (!insertionOrder.containsKey(item.id)) insertionOrder[item.id] = nextIndex++
+        byId[item.id] = item
+    }
     val out = ArrayList<ConversationItem>(array.size)
     for (element in array) {
-        val id = (element as? JsonObject)?.coreString("id") ?: return null
-        out += byId[id] ?: return null
+        val id = (element as? JsonObject)?.coreString("id")
+            ?: throw IllegalStateException("Mizar-Core returned a merged item without an id")
+        out += byId[id]
+            ?: throw IllegalStateException("Mizar-Core returned an unknown merged item id: $id")
     }
-    return out.sortedWith(ConversationItem.PRECEDES)
+    val comparator = Comparator<ConversationItem> { left, right ->
+        val ordered = ConversationItem.PRECEDES.compare(left, right)
+        if (ordered != 0) ordered else {
+            insertionOrder[left.id].orZero().compareTo(insertionOrder[right.id].orZero())
+        }
+    }
+    out.sortWith(comparator)
+    return out
 }
 
-private fun coreItemsJson(items: List<ConversationItem>): String? {
+private fun Int?.orZero(): Int = this ?: 0
+
+/**
+ * Encode every shell item into the shared cache codec's minimal shape. Rich rows
+ * are represented by id + time only because the kernel returns ids we reattach
+ * to the original objects; items without a timestamp use a neutral date.
+ */
+private fun coreItemsJson(items: List<ConversationItem>): String {
     val encoded = ArrayList<JsonObject>(items.size)
     for (item in items) {
-        val at = item.atMillis ?: return null
+        val at = item.atMillis?.let(DirectoryCore::coreReferenceSeconds) ?: 0.0
         val obj = when (item) {
             is ConversationItem.Message -> {
-                if (item.attachments.isNotEmpty()) return null
                 val kind = when (item.role) {
                     ConversationItem.Role.USER -> "user"
                     ConversationItem.Role.ASSISTANT -> "assistant"
@@ -966,17 +982,22 @@ private fun coreItemsJson(items: List<ConversationItem>): String? {
                 buildJsonObject {
                     put("id", JsonPrimitive(item.id))
                     put("text", JsonPrimitive(item.text))
-                    put("at", JsonPrimitive(at / 1000.0 - 978_307_200.0))
+                    put("at", JsonPrimitive(at))
                     put("kind", JsonPrimitive(kind))
                 }
             }
             is ConversationItem.Failure -> buildJsonObject {
                 put("id", JsonPrimitive(item.id))
                 put("message", JsonPrimitive(item.message))
-                put("at", JsonPrimitive(at / 1000.0 - 978_307_200.0))
+                put("at", JsonPrimitive(at))
                 put("kind", JsonPrimitive("failure"))
             }
-            else -> return null
+            else -> buildJsonObject {
+                put("id", JsonPrimitive(item.id))
+                put("text", JsonPrimitive(""))
+                put("at", JsonPrimitive(at))
+                put("kind", JsonPrimitive("user"))
+            }
         }
         encoded += obj
     }

@@ -73,24 +73,52 @@ internal object ConversationNotices {
 
     private data class Selection(val index: Int, val kind: Kind, val at: Long?)
 
-    fun kindOf(text: String): Kind = when (val kind = withCore { core -> core.noticeClassify(text) }) {
-        is NoticeKind.Compacting -> Kind.Compacting
-        is NoticeKind.CompactionCancelled -> Kind.CompactionCancelled
-        is NoticeKind.Compacted -> Kind.Compacted
-        is NoticeKind.ModelChanged -> Kind.ModelChanged(kind.model)
-        is NoticeKind.EffortChanged -> Kind.EffortChanged(kind.effort)
-        is NoticeKind.ModelAndEffortChanged -> Kind.ModelAndEffortChanged(kind.model, kind.effort)
-        else -> Kind.Other
+    private const val MAX_CACHE_ENTRIES = 256
+
+    private val kindCache = object : LinkedHashMap<String, Kind>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Kind>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+    private val cleanModelCache = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>?,
+        ): Boolean = size > MAX_CACHE_ENTRIES
+    }
+    private val effortCache = object : LinkedHashMap<String, String>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>?,
+        ): Boolean = size > MAX_CACHE_ENTRIES
+    }
+
+    fun kindOf(text: String): Kind {
+        synchronized(kindCache) { kindCache[text]?.let { return it } }
+        val kind = when (val classified = withCore { core -> core.noticeClassify(text) }) {
+            is NoticeKind.Compacting -> Kind.Compacting
+            is NoticeKind.CompactionCancelled -> Kind.CompactionCancelled
+            is NoticeKind.Compacted -> Kind.Compacted
+            is NoticeKind.ModelChanged -> Kind.ModelChanged(classified.model)
+            is NoticeKind.EffortChanged -> Kind.EffortChanged(classified.effort)
+            is NoticeKind.ModelAndEffortChanged -> Kind.ModelAndEffortChanged(classified.model, classified.effort)
+            else -> Kind.Other
+        }
+        synchronized(kindCache) { kindCache[text] = kind }
+        return kind
     }
 
     /** Drop a leading `provider/` segment and the quotes around a model id. */
-    fun cleanModelName(raw: String): String = withCore { core ->
-        core.noticeCleanModelName(raw)
+    fun cleanModelName(raw: String): String {
+        synchronized(cleanModelCache) { cleanModelCache[raw]?.let { return it } }
+        val cleaned = withCore { core -> core.noticeCleanModelName(raw) }
+        synchronized(cleanModelCache) { cleanModelCache[raw] = cleaned }
+        return cleaned
     }
 
     /** Canonical effort token. Unknown levels pass through trimmed. */
-    fun normalizedEffort(raw: String): String = withCore { core ->
-        core.noticeNormalizedEffort(raw)
+    fun normalizedEffort(raw: String): String {
+        synchronized(effortCache) { effortCache[raw]?.let { return it } }
+        val normalized = withCore { core -> core.noticeNormalizedEffort(raw) }
+        synchronized(effortCache) { effortCache[raw] = normalized }
+        return normalized
     }
 
     /** Pull the raw notice records out of a page's records. */

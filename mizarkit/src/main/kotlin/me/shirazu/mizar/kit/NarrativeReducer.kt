@@ -204,11 +204,11 @@ object NarrativeFlow {
     ): List<TurnNarrativeSegment>? {
         val cachedJson = optionalSegmentsJson(cached)
         val freshJson = optionalSegmentsJson(fresh)
-        val result = runCatching {
-            withCore { core -> core.narrativeUnionJson(cachedJson, freshJson) }
-        }.getOrNull() ?: return fresh ?: cached
+        val result = withCore { core -> core.narrativeUnionJson(cachedJson, freshJson) }
         if (result == "null") return null
-        return decodeSegments(result).ifEmpty { fresh ?: cached }
+        val array = parseCoreArray(result)
+            ?: throw IllegalStateException("Mizar-Core returned an invalid narrative union")
+        return array.mapNotNull { NarrativeJson.segment(it) }
     }
 
     /** Whether `narrativeText` is a truncated mid-stream prefix of a longer completed `historyText`. */

@@ -12,7 +12,6 @@ import me.shirazu.mizar.kit.WIRE_JSON
 import me.shirazu.mizar.kit.core.MizarCore
 import uniffi.mizar_ffi.AccountDevicePayloadInfo
 import uniffi.mizar_ffi.AccountErrorInfo
-import uniffi.mizar_ffi.FfiException
 import java.io.IOException
 import java.net.URI
 
@@ -253,18 +252,10 @@ class AccountClient(
         send(
             "POST", "/surveys/submit", token = token,
             body = withCore { core ->
-                try {
-                    core.accountSurveySubmitBodyJson(
-                        surveyId,
-                        WIRE_JSON.encodeToString(ListSerializer(SurveyAnswer.serializer()), answers),
-                    )
-                } catch (_: FfiException) {
-                    throw AccountError(
-                        "MALFORMED_RESPONSE",
-                        "the account service answered something this app could not read",
-                        200,
-                    )
-                }
+                core.accountSurveySubmitBodyJson(
+                    surveyId,
+                    WIRE_JSON.encodeToString(ListSerializer(SurveyAnswer.serializer()), answers),
+                )
             },
         ),
         SurveySubmission.serializer(),

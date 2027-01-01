@@ -5,7 +5,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -23,13 +22,11 @@ import me.shirazu.mizar.kit.SessionStatsResult
 import me.shirazu.mizar.kit.StashConversationProjection
 import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonInt
-import me.shirazu.mizar.kit.jsonLong
 import me.shirazu.mizar.kit.get
 import me.shirazu.mizar.kit.isStashSynthetic
 import me.shirazu.mizar.kit.jsonString
 import me.shirazu.mizar.kit.mergeConversations
 import me.shirazu.mizar.kit.mergeTurns
-import me.shirazu.mizar.kit.core.MizarCore
 import me.shirazu.mizar.kit.core.parseCoreObject
 import uniffi.mizar_ffi.SessionMessagesQuery
 
@@ -160,8 +157,10 @@ internal class ConversationCoordinator(
 
         try {
             val stats = socket.stats(
-                withCore { core -> parseCoreObject(core.sessionIdJson(sessionId)) }
-                    ?: payload("sessionId" to jsonString(sessionId)),
+                coreObject(
+                    withCore { core -> core.sessionIdJson(sessionId) },
+                    "session.stats payload",
+                ),
             )
             if (started != epoch()) {
                 store.update { it.copy(loadingConversation = false) }
@@ -243,8 +242,8 @@ internal class ConversationCoordinator(
 
         return try {
             val page = socket.messages(
-                withCore { core ->
-                    parseCoreObject(
+                coreObject(
+                    withCore { core ->
                         core.sessionMessagesJson(
                             SessionMessagesQuery(
                                 sessionId = sessionId,
@@ -259,12 +258,9 @@ internal class ConversationCoordinator(
                                 updatedAtMs = 0L,
                                 includeUpdatedAt = false,
                             ),
-                        ),
-                    )
-                } ?: payload(
-                    *addressOf(sessionId),
-                    "maxMessages" to jsonInt(OLDER_PAGE),
-                    "beforeSeq" to jsonLong(before),
+                        )
+                    },
+                    "session.messages older-page query",
                 ),
             )
             val reached = page.records.firstNotNullOfOrNull { SessionRecord(it).seq }
@@ -488,36 +484,29 @@ internal class ConversationCoordinator(
         afterIsNull: Boolean,
     ): JsonObject {
         val parent = SessionLineage.parentOf(store.state.value.sessions, sessionId)
-        return withCore { core ->
-            parseCoreObject(
-                core.sessionMessagesJson(
-                    SessionMessagesQuery(
-                        sessionId = sessionId,
-                        parentSessionId = parent.orEmpty(),
-                        includeParent = parent != null,
-                        beforeSeq = 0L,
-                        includeBefore = false,
-                        afterSeq = afterSeq ?: 0L,
-                        includeAfter = afterSeq != null,
-                        afterIsNull = afterIsNull,
-                        maxMessages = maxMessages.toLong(),
-                        updatedAtMs = 0L,
-                        includeUpdatedAt = false,
-                    ),
+        val json = withCore { core ->
+            core.sessionMessagesJson(
+                SessionMessagesQuery(
+                    sessionId = sessionId,
+                    parentSessionId = parent.orEmpty(),
+                    includeParent = parent != null,
+                    beforeSeq = 0L,
+                    includeBefore = false,
+                    afterSeq = afterSeq ?: 0L,
+                    includeAfter = afterSeq != null,
+                    afterIsNull = afterIsNull,
+                    maxMessages = maxMessages.toLong(),
+                    updatedAtMs = 0L,
+                    includeUpdatedAt = false,
                 ),
             )
-        } ?: payload(
-            *buildList {
-                addAll(addressOf(sessionId))
-                add("maxMessages" to jsonInt(maxMessages))
-                if (afterIsNull) {
-                    add("afterSeq" to JsonNull)
-                } else if (afterSeq != null) {
-                    add("afterSeq" to jsonLong(afterSeq))
-                }
-            }.toTypedArray(),
-        )
+        }
+        return coreObject(json, "session.messages query")
     }
+
+    private fun coreObject(json: String, what: String): JsonObject =
+        parseCoreObject(json)
+            ?: throw IllegalStateException("Mizar-Core produced an invalid $what")
 
     private companion object {
         /** The page an "older" read asks for: the same size as a first page. */

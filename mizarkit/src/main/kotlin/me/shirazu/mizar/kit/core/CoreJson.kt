@@ -63,8 +63,17 @@ object CoreJson {
 
     /** Map a Core frame decode result to the shell's `Result<StateFrame>`. */
     fun stateFrameResult(result: FrameDecodeResult): Result<StateFrame> = when (result) {
-        is FrameDecodeResult.Frame -> Result.success(stateFrame(result.v1))
-        is FrameDecodeResult.Failure -> Result.failure(stateFrameError(result.kind, result.code.toInt() and 0xFF))
+        is FrameDecodeResult.Frame -> {
+            val code = result.v1.stateCode.toInt()
+            if (SessionState.fromCodeOrNull(code) == null) {
+                Result.failure(StateFrameError.UnknownState(code))
+            } else {
+                Result.success(stateFrame(result.v1))
+            }
+        }
+        is FrameDecodeResult.Failure -> Result.failure(
+            stateFrameError(result.kind, result.code.toInt() and 0xFF),
+        )
     }
 
     /** Map Core's stable failure kind to the shell's sealed error. */

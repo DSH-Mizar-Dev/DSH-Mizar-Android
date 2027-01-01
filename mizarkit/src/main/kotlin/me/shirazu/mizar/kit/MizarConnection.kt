@@ -101,8 +101,7 @@ class MizarConnection(
         val endpoint: Endpoint?
             get() = when {
                 !authority.isNullOrBlank() -> Endpoint.Direct(authority)
-                !baseUrl.isNullOrBlank() &&
-                    withCore { core -> core.pairingIsUsableBaseUrl(baseUrl) } -> Endpoint.Relay(baseUrl)
+                !baseUrl.isNullOrBlank() && PairingUri.isUsableBaseUrl(baseUrl) -> Endpoint.Relay(baseUrl)
                 else -> null
             }
     }
@@ -710,7 +709,12 @@ class MizarConnection(
     }
 
     private fun clearStateChannels() {
-        synchronized(stateLock) { stateChannels.clear() }
+        val channels = synchronized(stateLock) {
+            val current = stateChannels.values.toList()
+            stateChannels.clear()
+            current
+        }
+        channels.forEach { channel -> runCatching { channel.close() } }
     }
 
     /**
@@ -797,6 +801,7 @@ class MizarConnection(
         failAll(MizarError("CONNECTION_CLOSED", reason, retryable = true))
         for (channel in subscribers.values) channel.close()
         subscribers.clear()
+        clearStateChannels()
         _state.value = State.Failed(reason)
     }
 
@@ -821,7 +826,7 @@ class MizarConnection(
      */
     private fun sessionPayload(sessionId: String): JsonObject =
         parseCoreObject(withCore { core -> core.sessionIdJson(sessionId) })
-            ?: buildJsonObject { put("sessionId", sessionId) }
+            ?: throw IllegalStateException("Mizar-Core produced an invalid sessionId payload")
 
     private fun Endpoint.describe(): String = when (this) {
         is Endpoint.Direct -> authority

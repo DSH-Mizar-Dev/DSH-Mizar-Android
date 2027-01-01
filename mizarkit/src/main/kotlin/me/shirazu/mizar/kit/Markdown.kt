@@ -69,6 +69,13 @@ object Markdown {
      * @param source the message body.
      */
     fun parse(source: String): MarkdownDocument {
+        synchronized(parseCache) { parseCache[source]?.let { return it } }
+        val parsed = parseUncached(source)
+        synchronized(parseCache) { parseCache[source] = parsed }
+        return parsed
+    }
+
+    private fun parseUncached(source: String): MarkdownDocument {
         if (!looksLikeMarkdown(source)) return MarkdownDocument(source, emptyList(), plain = true)
 
         return try {
@@ -282,4 +289,12 @@ object Markdown {
      */
     private val LINE_MARKER_GATE = Regex("(^|\\n)(?:#{1,6} |[-*+] |\\d+\\. |> )")
     private val LINK = Regex("\\[([^\\]]+)]\\(([^)]*)\\)")
+
+    /** Bounded parse cache: composition may ask for the same reply on every frame. */
+    private val parseCache = object : LinkedHashMap<String, MarkdownDocument>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, MarkdownDocument>?,
+        ): Boolean = size > MAX_PARSE_CACHE_ENTRIES
+    }
+    private const val MAX_PARSE_CACHE_ENTRIES = 128
 }

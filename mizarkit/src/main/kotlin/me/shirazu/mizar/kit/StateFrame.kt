@@ -1,8 +1,10 @@
 package me.shirazu.mizar.kit
 
-import me.shirazu.mizar.kit.core.withCore
+import me.shirazu.mizar.kit.core.CoreJson
 import me.shirazu.mizar.kit.core.MizarCore
-import uniffi.mizar_ffi.FrameDecodeResult
+import me.shirazu.mizar.kit.core.MizarCoreException
+import me.shirazu.mizar.kit.core.withCore
+import uniffi.mizar_ffi.FfiException
 import uniffi.mizar_ffi.StateAppliedKind
 import uniffi.mizar_ffi.StateChannelCore
 import java.nio.ByteBuffer
@@ -252,40 +254,9 @@ data class StateFrame(
          * frame is additive, and one unreadable binary message must be skipped and
          * logged, never allowed to break the connection.
          */
-        fun decode(bytes: ByteArray): Result<StateFrame> = when (
-            val decoded = withCore { core -> core.stateFrameDecode(bytes) }
-        ) {
-            is FrameDecodeResult.Frame -> {
-                val frame = decoded.v1
-                val code = frame.stateCode.toInt()
-                val state = SessionState.fromCodeOrNull(code)
-                    ?: return Result.failure(StateFrameError.UnknownState(code))
-                Result.success(
-                    StateFrame(
-                        state = state,
-                        interval = frame.interval.toLong(),
-                        textSeq = frame.textSeq.toLong(),
-                        flags = StateFrameFlags.of(frame.flags.toInt()),
-                        text = frame.text,
-                    ),
-                )
-            }
-
-            is FrameDecodeResult.Failure -> {
-                val code = decoded.code.toInt()
-                val error = when (decoded.kind) {
-                    "truncated" -> StateFrameError.Truncated()
-                    "notAStateFrame" -> StateFrameError.NotAStateFrame()
-                    "lengthMismatch" -> StateFrameError.LengthMismatch()
-                    "contradictoryFlags" -> StateFrameError.ContradictoryFlags()
-                    "unknownState" -> StateFrameError.UnknownState(code)
-                    "textNotAllowed" -> StateFrameError.TextNotAllowed(code)
-                    "notUTF8" -> StateFrameError.NotUTF8()
-                    else -> StateFrameError.Truncated()
-                }
-                Result.failure(error)
-            }
-        }
+        fun decode(bytes: ByteArray): Result<StateFrame> = CoreJson.stateFrameResult(
+            withCore { core -> core.stateFrameDecode(bytes) },
+        )
     }
 }
 
@@ -390,7 +361,7 @@ enum class StateApplied {
  *  - a terminal state never goes stale: "failed" stays true after the host
  *    disconnects, because the failure already happened.
  */
-class StateChannel {
+class StateChannel : AutoCloseable {
 
     private val core = StateChannelCore()
 
@@ -426,8 +397,8 @@ class StateChannel {
                 text = frame.text,
                 nowMs = nowMillis,
             )
-        } catch (error: uniffi.mizar_ffi.FfiException) {
-            throw me.shirazu.mizar.kit.core.MizarCoreException(error, me.shirazu.mizar.kit.core.MizarCore.kindOf(error))
+        } catch (error: FfiException) {
+            throw MizarCoreException(error, MizarCore.kindOf(error))
         }
         return when (applied) {
             StateAppliedKind.BEGAN -> StateApplied.BEGAN
@@ -440,4 +411,9 @@ class StateChannel {
 
     /** Whether the host has gone quiet on an interval that promised heartbeats. */
     fun isStale(nowMillis: Long): Boolean = core.isStale(nowMillis)
+
+    /** Release the native state-channel state machine. */
+    override fun close() {
+        core.close()
+    }
 }
