@@ -1,12 +1,17 @@
 package me.shirazu.mizar.kit.account
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
 import me.shirazu.mizar.kit.HttpRequest
 import me.shirazu.mizar.kit.HttpResponse
 import me.shirazu.mizar.kit.HttpTransport
 import me.shirazu.mizar.kit.OkHttpHttpTransport
 import me.shirazu.mizar.kit.WIRE_JSON
+import me.shirazu.mizar.kit.core.MizarCore
+import uniffi.mizar_ffi.AccountDevicePayloadInfo
+import uniffi.mizar_ffi.AccountErrorInfo
 import java.io.IOException
 import java.net.URI
 
@@ -23,16 +28,33 @@ class AccountError(
     override val message: String,
     val status: Int = 0,
     val retryable: Boolean = false,
-) : Exception(message) {
-
     /** Whether this failure means the stored session is no longer valid. */
-    val requiresReauthentication: Boolean
-        get() = status == 401 || code in REAUTHENTICATING
+    val requiresReauthentication: Boolean = status == 401 || code in REAUTHENTICATING,
+    /** Appeal address attached to a refusal, when the server sent one. */
+    val contact: String? = null,
+) : Exception(message) {
 
     private companion object {
         val REAUTHENTICATING = setOf("UNAUTHENTICATED", "SESSION_REVOKED", "ACCOUNT_DISABLED")
     }
 }
+
+private fun AccountErrorInfo.toAccountError(): AccountError = AccountError(
+    code = code,
+    message = message,
+    status = status.toInt(),
+    retryable = retryable,
+    requiresReauthentication = requiresReauthentication,
+    contact = contact,
+)
+
+private fun AccountDevicePayload.toCoreInfo(): AccountDevicePayloadInfo = AccountDevicePayloadInfo(
+    id = id,
+    name = name,
+    model = model,
+    platform = platform,
+    appVersion = appVersion,
+)
 
 /**
  * The account HTTP API.
@@ -68,10 +90,15 @@ class AccountClient(
     ): AccountAuth = decode(
         send(
             "POST", "/register", token = null,
-            body = WIRE_JSON.encodeToString(
-                RegisterBody.serializer(),
-                RegisterBody(username, email, password, code?.takeIf { it.isNotBlank() }, device),
-            ),
+            body = withCore { core ->
+                core.accountRegisterBodyJson(
+                    username = username,
+                    email = email,
+                    password = password,
+                    code = code?.takeIf { it.isNotBlank() },
+                    device = device.toCoreInfo(),
+                )
+            },
         ),
         AccountAuth.serializer(),
     )
@@ -91,10 +118,15 @@ class AccountClient(
         val envelope = decode(
             send(
                 "POST", "/register/start", token = null,
-                body = WIRE_JSON.encodeToString(
-                    RegisterBody.serializer(),
-                    RegisterBody(username, email, password, null, device),
-                ),
+                body = withCore { core ->
+                    core.accountRegisterBodyJson(
+                        username = username,
+                        email = email,
+                        password = password,
+                        code = null,
+                        device = device.toCoreInfo(),
+                    )
+                },
             ),
             EmailChallengeEnvelope.serializer(),
         )
@@ -112,7 +144,9 @@ class AccountClient(
     ): AccountAuth = decode(
         send(
             "POST", "/login", token = null,
-            body = WIRE_JSON.encodeToString(LoginBody.serializer(), LoginBody(identifier, password, device)),
+            body = withCore { core ->
+                core.accountLoginBodyJson(identifier, password, device.toCoreInfo())
+            },
         ),
         AccountAuth.serializer(),
     )
@@ -127,7 +161,7 @@ class AccountClient(
         val envelope = decode(
             send(
                 "POST", "/password/reset/start", token = null,
-                body = WIRE_JSON.encodeToString(EmailBody.serializer(), EmailBody(email)),
+                body = withCore { core -> core.accountEmailBodyJson(email) },
             ),
             EmailChallengeEnvelope.serializer(),
         )
@@ -148,7 +182,9 @@ class AccountClient(
     ): AccountAuth = decode(
         send(
             "POST", "/password/reset/complete", token = null,
-            body = WIRE_JSON.encodeToString(ResetBody.serializer(), ResetBody(email, code, password, device)),
+            body = withCore { core ->
+                core.accountResetCompleteBodyJson(email, code, password, device.toCoreInfo())
+            },
         ),
         AccountAuth.serializer(),
     )
@@ -215,10 +251,12 @@ class AccountClient(
     ): SurveySubmission = decode(
         send(
             "POST", "/surveys/submit", token = token,
-            body = WIRE_JSON.encodeToString(
-                SurveySubmitBody.serializer(),
-                SurveySubmitBody(surveyId, answers),
-            ),
+            body = withCore { core ->
+                core.accountSurveySubmitBodyJson(
+                    surveyId,
+                    WIRE_JSON.encodeToString(ListSerializer(SurveyAnswer.serializer()), answers),
+                )
+            },
         ),
         SurveySubmission.serializer(),
     )
@@ -244,37 +282,38 @@ class AccountClient(
     override suspend fun delete(token: String) {
         send(
             "POST", "/delete", token = token,
-            body = WIRE_JSON.encodeToString(DeleteBody.serializer(), DeleteBody("DELETE")),
+            body = withCore { core -> core.accountDeleteBodyJson() },
         )
     }
 
     override suspend fun removeDevice(token: String, deviceId: String) {
-        val answer = decode(
-            send("DELETE", "/devices/${deviceId.trim()}", token = token),
-            DeviceRemovalEnvelope.serializer(),
-        )
-        if (!answer.ok) {
-            throw AccountError(
-                code = "MALFORMED_RESPONSE",
-                message = "The account server did not confirm the device removal.",
-                status = 200,
-            )
+        val response = send("DELETE", "/devices/${deviceId.trim()}", token = token)
+        withCore { core -> core.accountDeviceRemovalValidation(response.body) }?.let { info ->
+            throw info.toAccountError()
         }
     }
 
     override suspend fun redeem(token: String, code: String): AccountUser = decode(
         send(
             "POST", "/invite/redeem", token = token,
-            body = WIRE_JSON.encodeToString(RedeemBody.serializer(), RedeemBody(code)),
+            body = withCore { core -> core.accountRedeemBodyJson(code) },
         ),
         UserEnvelope.serializer(),
     ).user
 
     /** The account's computers, newest state from the relay's tunnel table. */
-    override suspend fun desktops(token: String): List<AccountDesktop> = decode(
-        send("GET", "/desktops", token = token),
-        DesktopsEnvelope.serializer(),
-    ).desktops
+    override suspend fun desktops(token: String): List<AccountDesktop> {
+        val response = send("GET", "/desktops", token = token)
+        // Newer relays stamp `complete`; a body without the key predates that
+        // guard and is decoded as before instead of being rejected.
+        val parsed = me.shirazu.mizar.kit.core.parseCoreObject(response.body)
+        if (parsed != null && parsed.containsKey("complete")) {
+            withCore { core -> core.accountDesktopDirectoryValidation(response.body) }?.let { info ->
+                throw info.toAccountError()
+            }
+        }
+        return decode(response, DesktopsEnvelope.serializer()).desktops
+    }
 
     /**
      * Ask a connected computer for a token this phone may use.
@@ -289,10 +328,9 @@ class AccountClient(
     ): DesktopConnection = decode(
         send(
             "POST", "/connect", token = token,
-            body = WIRE_JSON.encodeToString(
-                ConnectDesktopBody.serializer(),
-                ConnectDesktopBody(deviceId = deviceId, engine = engine?.takeIf { it.isNotBlank() }),
-            ),
+            body = withCore { core ->
+                core.accountConnectBodyJson(deviceId, engine?.takeIf { it.isNotBlank() })
+            },
         ),
         DesktopConnection.serializer(),
     )
@@ -331,11 +369,23 @@ class AccountClient(
         } catch (error: IOException) {
             // A timeout and a dead network are the same code on purpose: both mean
             // "nothing was answered", and both keep the cached profile.
-            throw AccountError("NETWORK", error.message ?: "the account service could not be reached", status = 0, retryable = true)
+            throw withCore { core ->
+                core.accountTransportError(
+                    error.message ?: "the account service could not be reached",
+                    cancelled = false,
+                )
+            }.toAccountError()
         } catch (error: Exception) {
-            throw AccountError("NETWORK", error.message ?: "the account service could not be reached", status = 0, retryable = true)
+            throw withCore { core ->
+                core.accountTransportError(
+                    error.message ?: "the account service could not be reached",
+                    cancelled = false,
+                )
+            }.toAccountError()
         }
-        if (response.status !in 200..299 || response.status == 204) throw failure(response)
+        if (!withCore { core -> core.accountStatusIsSuccess(response.status.toLong()) }) {
+            throw failure(response)
+        }
         return response
     }
 
@@ -346,39 +396,31 @@ class AccountClient(
     }
 
     private fun failure(response: HttpResponse): AccountError {
-        val reported = runCatching {
-            WIRE_JSON.decodeFromString(ErrorBody.serializer(), response.body)
-        }.getOrNull()?.takeIf { it.error.isNotBlank() }
-
-        val code = reported?.error ?: when (response.status) {
-            400 -> "INVALID_INPUT"
-            401 -> "UNAUTHENTICATED"
-            403 -> "ACCOUNT_DISABLED"
-            404, 204 -> "MALFORMED_RESPONSE"
-            429 -> "RATE_LIMITED"
-            else -> if (response.status >= 500) "INTERNAL" else "INVALID_INPUT"
+        val info = withCore { core ->
+            core.accountErrorInfo(response.status.toLong(), response.body)
         }
-        val message = reported?.message?.takeIf { it.isNotBlank() } ?: describe(code, response.status)
-        return AccountError(
-            code = code,
-            message = message,
-            status = response.status,
-            retryable = code in RETRYABLE || response.status >= 500,
-        )
+        // A 204 carries no body but is a refusal, not a success; the shared
+        // table maps only 404 to MALFORMED_RESPONSE, so keep the client's rule.
+        if (response.status == 204) {
+            return AccountError(
+                code = "MALFORMED_RESPONSE",
+                message = info.message,
+                status = 204,
+                retryable = false,
+                requiresReauthentication = false,
+                contact = info.contact,
+            )
+        }
+        return info.toAccountError()
     }
 
-    private fun url(path: String): String = baseUrl.trimEnd('/') + path
+    private fun url(path: String): String = withCore { core ->
+        core.accountRequestUrl(baseUrl, path, developerRelay = null)
+    }
 
     companion object {
         const val DEFAULT_BASE_URL = "https://dshmizar-1.shirazu-nagisa.com/account/v1"
         const val CLIENT_ID_HEADER = "x-mizar-client-id"
-
-        private val RETRYABLE = setOf(
-            "RATE_LIMITED",
-            "INTERNAL",
-            "GITHUB_UNAVAILABLE",
-            "GITHUB_EXCHANGE_FAILED",
-        )
 
         /**
          * Whether a relay is the host that owns the account store.
@@ -405,25 +447,6 @@ class AccountClient(
             val scheme = parsed.scheme?.lowercase() ?: return null
             val port = if (parsed.port > 0) parsed.port else if (scheme == "https") 443 else 80
             return "$scheme://$host:$port"
-        }
-
-        private fun describe(code: String, status: Int): String = when (code) {
-            "UNAUTHENTICATED" -> "that username or password was not accepted"
-            "SESSION_REVOKED" -> "this phone was signed out"
-            "ACCOUNT_DISABLED" -> "this account is disabled"
-            "RATE_LIMITED" -> "too many attempts; try again in a few minutes"
-            "USERNAME_TAKEN" -> "that username is already taken"
-            "EMAIL_TAKEN" -> "that email is already registered"
-            "INVITE_INVALID" -> "that invite code is not valid"
-            "INVITE_EXPIRED" -> "that invite code has expired"
-            "INVITE_USED_UP" -> "that invite code has been used up"
-            "GITHUB_EMAIL_CONFLICT" -> "this email belongs to a password account; sign in with the password first"
-            "GITHUB_ACCOUNT_CONFLICT" -> "this GitHub account is already linked to another account"
-            "GITHUB_ALREADY_LINKED" -> "this account is already linked to a different GitHub account"
-            "GITHUB_HANDOFF_EXPIRED" -> "that sign-in code has expired; start again"
-            "GITHUB_STATE_EXPIRED" -> "that sign-in took too long; start again"
-            "INTERNAL" -> "the account service had a problem"
-            else -> "the account service refused the request ($status)"
         }
     }
 }

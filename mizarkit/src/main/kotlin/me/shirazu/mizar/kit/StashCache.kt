@@ -1,10 +1,12 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -13,7 +15,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 
 /** Seven days, from when this phone stored the record rather than when it wrote it. */
 const val STASH_RECORD_LIFETIME_MILLIS: Long = 7L * 24 * 60 * 60 * 1000
@@ -210,7 +211,13 @@ object StashCache {
         )
     }
 
-    /** Drop inferred rows once the host lists them. */
+    /**
+     * Drop inferred rows once the host lists them.
+     *
+     * `Mizar-Core` has no entry point for Android's persisted host+epoch index
+     * shape (`replays` + `pendingAcks`); this filter is the shell's own state
+     * transition, not a duplicate of the kernel's overlay merge rule.
+     */
     fun pruneIndex(state: StashCacheState, knownHostSessionIds: Set<String>): StashCacheState =
         state.copy(sessionIndex = state.sessionIndex.filterNot { it.sessionId in knownHostSessionIds })
 
@@ -238,7 +245,13 @@ object StashCache {
                     origin = "stash",
                 )
             }
-        return (hostRows + inferred).sortedByDescending { it.updatedAt }
+        if (inferred.isEmpty()) return hostRows
+        val hostJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), hostRows)
+        val overlayJson = WIRE_JSON.encodeToString(ListSerializer(SessionRow.serializer()), inferred)
+        val mergedJson = withCore { core ->
+            core.stashOverlayMergedListJson(hostJson, overlayJson)
+        }
+        return WIRE_JSON.decodeFromString(ListSerializer(SessionRow.serializer()), mergedJson)
     }
 
     /** Inferred rows without a need to reconstruct the host's rows first. */
@@ -321,11 +334,8 @@ object StashCache {
     )
 
     /** A stable title from the answer's first non-empty line. */
-    fun titleFrom(body: String): String {
-        val trimmed = body.trim()
-        val first = trimmed.lineSequence().map(String::trim).firstOrNull { it.isNotEmpty() } ?: trimmed
-        return if (first.length <= TITLE_CHARACTER_LIMIT) first else first.take(TITLE_CHARACTER_LIMIT)
-    }
+    fun titleFrom(body: String): String =
+        me.shirazu.mizar.kit.core.withCore { core -> core.stashOverlayTitle(body) }
 
     private fun tripleOfStashRecords(record: StashedReplay, body: String): List<kotlinx.serialization.json.JsonElement> {
         // Negative positions keep these partitions away from the host's real log
@@ -428,6 +438,14 @@ interface StashPersistence {
     suspend fun remove(hostId: String)
 }
 
+/**
+ * Android's host+credentialEpoch+ACK file store.
+ *
+ * The kernel owns overlay titles, merged rows and the host-file hash, but the
+ * persisted JSON keeps this shell's shape (`replays` + `pendingAcks`) rather than
+ * the iOS replay-store codec used by `stashLoadJson`/`stashStoreJson`; that codec
+ * cannot round-trip Android's credential epoch or ACK durability queue.
+ */
 class StashFileStore(private val directory: File) : StashPersistence {
     private val mutex = Mutex()
 
@@ -538,9 +556,7 @@ class StashFileStore(private val directory: File) : StashPersistence {
     }
 
     private fun fileFor(hostId: String): File {
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(hostId.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val digest = withCore { core -> core.stashSha256Hex(hostId) }
         return File(directory, "$digest.json")
     }
 }

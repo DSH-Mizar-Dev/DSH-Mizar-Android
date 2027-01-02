@@ -209,6 +209,12 @@ interface AttachmentTransport {
  * thrown away. The names are `upload.*` and not `attachment.*` because the host
  * and the iOS client both spell it this way; a client that invents its own names
  * gets `NOT_IMPLEMENTED` for every call and looks like a host without the feature.
+ *
+ * Kept as a streaming adapter instead of `Mizar-Core.UploadCore`: the core
+ * sequencer stores the whole payload in a byte vector, does not include Android's
+ * optional `sha256` in `upload.begin`, and cannot resume an externally persisted
+ * [AttachmentCheckpoint] after a lost reply. The method names and chunk/ack/finish
+ * validation rules remain aligned with the shared protocol.
  */
 class AttachmentUploader(private val rpc: AttachmentRpc) : AttachmentTransport {
 

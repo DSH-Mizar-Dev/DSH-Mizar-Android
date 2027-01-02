@@ -1,5 +1,14 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import me.shirazu.mizar.kit.core.MizarCore
+import me.shirazu.mizar.kit.core.coreArray
+import me.shirazu.mizar.kit.core.coreInt
+import me.shirazu.mizar.kit.core.coreString
+import me.shirazu.mizar.kit.core.parseCoreArray
+
 /** How a run of markdown text should be drawn. */
 enum class MarkdownStyle { BOLD, ITALIC, CODE, CODE_BLOCK, HEADING, LIST_ITEM, QUOTE, LINK }
 
@@ -34,15 +43,10 @@ data class MarkdownDocument(
 /**
  * The panel's markdown, parsed without a library.
  *
- * Deliberately not a markdown implementation: the panel draws agent replies, which
- * are mostly prose with occasional emphasis, code and lists. What this must do is
- * **never fail and never lose text** — a half-streamed answer routinely arrives with
- * an unterminated code fence, and the one thing an operator must not see is a
- * message that vanished or a parser exception where a reply should be.
- *
- * The two-stage fallback the iOS client has (full parse, then inline-only, then
- * plain) exists for that case; here the fence rule handles it directly and the
- * `plain` flag is the last resort.
+ * Block parsing runs in `Mizar-Core` (`markdown_parse_json`) so Android and iOS
+ * share fence, heading, list, quote, table and image rules. The shell keeps the
+ * inline span model and Compose rendering; `parse` never throws and never loses
+ * a non-empty message.
  */
 object Markdown {
 
@@ -65,6 +69,13 @@ object Markdown {
      * @param source the message body.
      */
     fun parse(source: String): MarkdownDocument {
+        synchronized(parseCache) { parseCache[source]?.let { return it } }
+        val parsed = parseUncached(source)
+        synchronized(parseCache) { parseCache[source] = parsed }
+        return parsed
+    }
+
+    private fun parseUncached(source: String): MarkdownDocument {
         if (!looksLikeMarkdown(source)) return MarkdownDocument(source, emptyList(), plain = true)
 
         return try {
@@ -85,86 +96,124 @@ object Markdown {
     }
 
     private fun parseBlocks(source: String): MarkdownDocument {
+        val json = withCore { core -> core.markdownParseJson(source) }
+        val blocks = parseCoreArray(json) ?: return MarkdownDocument(source, emptyList(), plain = true)
         val out = StringBuilder()
         val spans = mutableListOf<MarkdownSpan>()
-        val lines = source.split('\n')
-        var inFence = false
-        var fenceStart = -1
 
-        // The line break is written when a line *contributes* something, rather than
-        // before every source line: a fence marker contributes nothing, and writing the
-        // separator up front left a blank line where each of them used to be — two
-        // spurious paragraph breaks around every fenced block.
-        fun beginLine() {
+        fun separator() {
             if (out.isNotEmpty()) out.append('\n')
         }
 
-        for (line in lines) {
-            val fence = line.trimStart().startsWith("```")
-            if (fence) {
-                if (!inFence) {
-                    inFence = true
-                    // Resolved on the first line *inside* the fence, not here: the line
-                    // break in front of that line is written lazily, so a start captured
-                    // now would point one character early — at the newline rather than
-                    // at the code.
-                    fenceStart = -1
-                } else {
-                    inFence = false
-                    if (fenceStart >= 0) {
-                        spans += MarkdownSpan(fenceStart, out.length, MarkdownStyle.CODE_BLOCK)
+        for (element in blocks) {
+            val block = element as? JsonObject ?: continue
+            when (block.coreString("kind")) {
+                "paragraph" -> {
+                    val text = block.coreString("text").orEmpty()
+                    if (text.isNotEmpty()) {
+                        separator()
+                        appendInlineText(text, out, spans)
                     }
                 }
-                continue
-            }
-            if (inFence) {
-                beginLine()
-                if (fenceStart < 0) fenceStart = out.length
-                out.append(line)
-                continue
-            }
 
-            val heading = HEADING.matchEntire(line)
-            if (heading != null) {
-                beginLine()
-                val start = out.length
-                out.append(heading.groupValues[2])
-                spans += MarkdownSpan(start, out.length, MarkdownStyle.HEADING)
-                continue
-            }
+                "heading" -> {
+                    val text = block.coreString("text").orEmpty()
+                    if (text.isNotEmpty()) {
+                        separator()
+                        val start = out.length
+                        out.append(text)
+                        spans += MarkdownSpan(start, out.length, MarkdownStyle.HEADING)
+                    }
+                }
 
-            val listItem = LIST_ITEM.matchEntire(line)
-            if (listItem != null) {
-                beginLine()
-                val start = out.length
-                out.append(listItem.groupValues[2].ifEmpty { line.trimStart() })
-                spans += MarkdownSpan(start, out.length, MarkdownStyle.LIST_ITEM)
-                continue
-            }
+                "list" -> {
+                    val items = block.coreArray("items")
+                    for (item in items) {
+                        val obj = item as? JsonObject ?: continue
+                        val text = obj.coreString("text").orEmpty()
+                        if (text.isEmpty()) continue
+                        separator()
+                        val start = out.length
+                        out.append(text)
+                        spans += MarkdownSpan(start, out.length, MarkdownStyle.LIST_ITEM)
+                    }
+                }
 
-            if (line.startsWith("> ")) {
-                beginLine()
-                val start = out.length
-                out.append(line.removePrefix("> "))
-                spans += MarkdownSpan(start, out.length, MarkdownStyle.QUOTE)
-                continue
-            }
+                "quote" -> {
+                    val text = block.coreString("text").orEmpty()
+                    if (text.isNotEmpty()) {
+                        separator()
+                        val lines = text.split('\n')
+                        for ((index, line) in lines.withIndex()) {
+                            if (index > 0) out.append('\n')
+                            val start = out.length
+                            out.append(line)
+                            if (out.length > start) {
+                                spans += MarkdownSpan(start, out.length, MarkdownStyle.QUOTE)
+                            }
+                        }
+                    }
+                }
 
-            beginLine()
-            appendInline(line, out, spans)
+                "code" -> {
+                    val text = block.coreString("text").orEmpty()
+                    if (text.isNotEmpty()) {
+                        separator()
+                        val start = out.length
+                        out.append(text)
+                        spans += MarkdownSpan(start, out.length, MarkdownStyle.CODE_BLOCK)
+                    }
+                }
+
+                "table" -> {
+                    val table = block["table"] as? JsonObject ?: continue
+                    val header = (table["header"] as? JsonArray)?.joinToString(" | ") { cellText(it) }.orEmpty()
+                    val rows = table["rows"] as? JsonArray
+                    val lines = buildList {
+                        if (header.isNotEmpty()) add(header)
+                        rows?.forEach { row ->
+                            val cells = (row as? JsonArray)?.joinToString(" | ") { cellText(it) }.orEmpty()
+                            if (cells.isNotEmpty()) add(cells)
+                        }
+                    }
+                    if (lines.isNotEmpty()) {
+                        separator()
+                        out.append(lines.joinToString("\n"))
+                    }
+                }
+
+                "divider" -> {
+                    separator()
+                    out.append("---")
+                }
+
+                "image" -> {
+                    val alt = block.coreString("alt").orEmpty()
+                    val path = block.coreString("path").orEmpty()
+                    separator()
+                    out.append("![$alt]($path)")
+                }
+            }
         }
-
-        // An unterminated fence is the half-streamed case: everything after it is
-        // code, which is exactly what the reader is watching arrive. An empty fence
-        // has no span: there is no text to style, and `parse` draws it verbatim.
-        if (inFence && fenceStart >= 0) {
-            spans += MarkdownSpan(fenceStart, out.length, MarkdownStyle.CODE_BLOCK)
-        }
-
-        return MarkdownDocument(out.toString(), spans.sortedBy { it.start }, plain = false)
+        return MarkdownDocument(
+            text = out.toString(),
+            spans = spans.sortedBy { it.start },
+            plain = false,
+        )
     }
 
-    /** Inline markers, resolved left to right within one line. */
+    private fun cellText(element: kotlinx.serialization.json.JsonElement): String =
+        (element as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+
+    /** Inline markers, resolved left to right within each paragraph line. */
+    private fun appendInlineText(text: String, out: StringBuilder, spans: MutableList<MarkdownSpan>) {
+        val lines = text.split('\n')
+        for ((index, line) in lines.withIndex()) {
+            if (index > 0) out.append('\n')
+            appendInline(line, out, spans)
+        }
+    }
+
     private fun appendInline(line: String, out: StringBuilder, spans: MutableList<MarkdownSpan>) {
         var index = 0
         while (index < line.length) {
@@ -229,8 +278,6 @@ object Markdown {
         return line.substring(contentStart, end) to (end + close.length)
     }
 
-    private val HEADING = Regex("^(#{1,6})\\s+(.*)$")
-
     /**
      * The gate for the line-anchored markers: a heading, a list item or a quote.
      *
@@ -241,6 +288,13 @@ object Markdown {
      * markers visible.
      */
     private val LINE_MARKER_GATE = Regex("(^|\\n)(?:#{1,6} |[-*+] |\\d+\\. |> )")
-    private val LIST_ITEM = Regex("^(\\s*)(?:[-*+]|\\d+\\.)\\s+(.*)$")
     private val LINK = Regex("\\[([^\\]]+)]\\(([^)]*)\\)")
+
+    /** Bounded parse cache: composition may ask for the same reply on every frame. */
+    private val parseCache = object : LinkedHashMap<String, MarkdownDocument>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, MarkdownDocument>?,
+        ): Boolean = size > MAX_PARSE_CACHE_ENTRIES
+    }
+    private const val MAX_PARSE_CACHE_ENTRIES = 128
 }

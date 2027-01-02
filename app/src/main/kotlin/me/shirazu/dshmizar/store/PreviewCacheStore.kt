@@ -345,6 +345,14 @@ class PreviewCacheStore(
             return byKey.values.toList()
         }
 
+        /**
+         * Where one cached file lives.
+         *
+         * This is the historical Android layout: sanitized host id / sanitized
+         * session id / SHA-256 of the path. Newer shared code names files with a
+         * short hash prefix and basename, so keeping this scheme is required for
+         * previews cached by earlier builds to remain readable.
+         */
         private fun companionFileFor(root: File, key: PreviewCacheKey): File {
             val hostDirectory = File(root, safeComponent(key.hostId))
             val sessionDirectory = File(hostDirectory, safeComponent(key.sessionId))

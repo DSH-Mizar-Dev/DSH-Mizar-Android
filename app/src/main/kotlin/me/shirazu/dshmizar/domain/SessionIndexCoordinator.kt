@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import me.shirazu.mizar.kit.SessionGrouping
 import me.shirazu.mizar.kit.SessionIndex
 import me.shirazu.mizar.kit.SessionIndexStore
+import me.shirazu.mizar.kit.core.DirectoryCore
 import me.shirazu.mizar.kit.SyncEta
 import me.shirazu.mizar.kit.SyncProgress
 import me.shirazu.mizar.kit.jsonObjectOf
@@ -42,6 +43,9 @@ internal class SessionIndexCoordinator(
     /** Opening a session is navigation, which belongs to whoever owns the screen. */
     private val openSession: (String) -> Unit,
 ) {
+
+    /** The shared directory core owns persisted-index state for the process. */
+    private val directory: DirectoryCore = DirectoryCore.shared
 
     /** Whether the one-time restore has already had its chance this process. */
     private var restoredOnce = false
@@ -82,15 +86,17 @@ internal class SessionIndexCoordinator(
     suspend fun persist() {
         val current = store.state.value
         val host = current.host ?: return
-        indexStore.save(
-            SessionIndex(
-                hostId = host.hostId,
-                storageKey = host.storageKey,
-                sessions = current.sessions,
-                titles = current.titles,
-                workspacePaths = current.workspacePaths.toList(),
-            ),
+        val now = System.currentTimeMillis()
+        val fallback = SessionIndex(
+            hostId = host.hostId,
+            storageKey = host.storageKey,
+            sessions = current.sessions,
+            titles = current.titles,
+            workspacePaths = current.workspacePaths.toList(),
+            updatedAtMillis = now,
         )
+        val persisted = directory.adoptAndReadIndex(fallback, now)
+        indexStore.save(persisted)
     }
 
     /** Load titles for rows about to be drawn, one request per session, once each. */

@@ -1,7 +1,9 @@
 package me.shirazu.mizar.kit.account
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import me.shirazu.mizar.kit.core.MizarCore
 
 /**
  * The account API's shapes, as the iOS client defines them.
@@ -36,12 +38,19 @@ data class AccountUser(
     val lastSeenAt: Long = 0,
     val devices: List<AccountDevice> = emptyList(),
 ) {
-    val isPaid: Boolean get() = plan == "paid"
+    /** Computed once at construction so Compose never calls into FFI while drawing. */
+    val isPaid: Boolean = withCore { it.accountPlanWire(plan) } == "paid"
 
     /** The initials the avatar shows, falling back to the username's first letter. */
-    val initials: String
-        get() = avatar.initials.trim().takeIf { it.isNotEmpty() }
-            ?: username.trim().take(1).uppercase()
+    val initials: String = withCore { core ->
+        core.accountDisplayInitials(avatar.initials, username)
+    }
+
+    /** Whether this profile came from the App Store subscription flow. */
+    val paidViaAppStore: Boolean = withCore { it.accountPaidViaAppStore(paidSources) }
+
+    /** Whether paid access was granted by an invite or admin action. */
+    val paidViaInvite: Boolean = withCore { it.accountPaidViaInvite(paidSources) }
 }
 
 @Serializable
@@ -77,7 +86,10 @@ data class AccountNotice(
     val code: String,
     /** The device that was signed out to make room, when [code] is `DEVICE_LIMIT`. */
     val revokedDevice: String? = null,
-)
+) {
+    /** Whether this notice is the device-limit warning. */
+    val isDeviceLimit: Boolean = withCore { it.accountNoticeIsDeviceLimit(code) }
+}
 
 /** What `/login`, `/register` and `/github/exchange` answer. */
 @Serializable

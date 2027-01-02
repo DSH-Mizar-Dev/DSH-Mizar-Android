@@ -42,6 +42,11 @@ object SessionSettings {
      * id) and a live session being changed (which has a [SettingsScope]). The scope
      * overload exists for the second; it does not add anything to the payload, and
      * the id overload is the same bytes without inventing a scope.
+     *
+     * Kept on the Android wire on purpose: `Mizar-Core.sessionSettingsApplyJson`
+     * encodes the newer `session.settings.apply` envelope
+     * (`configuration.model/permissionPreset`, operation and revision fields),
+     * which is a different method from this legacy `session.model.set` payload.
      */
     fun modelPayload(sessionId: String, selection: ModelSelection): JsonObject = buildJsonObject {
         put("sessionId", sessionId)

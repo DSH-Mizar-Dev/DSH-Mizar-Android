@@ -1,33 +1,22 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import java.net.URI
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
-import java.util.Base64
-import java.security.GeneralSecurityException
-import javax.crypto.AEADBadTagException
-import javax.crypto.BadPaddingException
-import javax.crypto.Cipher
-import javax.crypto.Mac
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
+import me.shirazu.mizar.kit.core.MizarCoreException
+import uniffi.mizar_ffi.FfiException
 
 /**
  * The client capability the desktop needs before it writes an offline stash.
@@ -64,7 +53,9 @@ data class StashCredentials(
      * Persistent stash records carry this value so records from a revoked or
      * re-paired credential can never be merged into the current conversation.
      */
-    val credentialEpoch: String = sha256Hex("mizar/offline-stash/epoch:v1|$tokenHash|$room")
+    val credentialEpoch: String = withCore { core ->
+        core.stashSha256Hex("mizar/offline-stash/epoch:v1|$tokenHash|$room")
+    }
 
     override fun equals(other: Any?): Boolean =
         other is StashCredentials &&
@@ -87,31 +78,29 @@ data class StashCredentials(
         const val KEY_INFO: String = "mizar/offline-stash/v1"
         const val CRED_PREFIX: String = "mizar/offline-stash/cred:v1"
 
-        fun from(deviceToken: String, room: String): StashCredentials? {
-            if (deviceToken.isEmpty() || room.isEmpty()) return null
-            val tokenHash = sha256Hex(deviceToken)
-            val key = hkdfSha256(
-                ikm = tokenHash.toByteArray(Charsets.UTF_8),
-                salt = room.toByteArray(Charsets.UTF_8),
-                info = KEY_INFO.toByteArray(Charsets.UTF_8),
-                size = 32,
-            )
-            val cred = sha256Hex("$CRED_PREFIX$tokenHash$room")
-            return StashCredentials(room = room, tokenHash = tokenHash, key = key, cred = cred)
-        }
+        fun from(deviceToken: String, room: String): StashCredentials? =
+            withCore { core -> core.stashCredentials(deviceToken, room) }?.let { info ->
+                StashCredentials(
+                    room = info.room,
+                    tokenHash = info.tokenHash,
+                    key = info.key,
+                    cred = info.cred,
+                )
+            }
 
         fun fromRelayBaseUrl(relayBaseUrl: String, deviceToken: String): StashCredentials? =
-            room(relayBaseUrl)?.let { from(deviceToken, it) }
+            withCore { core -> core.stashCredentialsFromRelayBaseUrl(relayBaseUrl, deviceToken) }?.let { info ->
+                StashCredentials(
+                    room = info.room,
+                    tokenHash = info.tokenHash,
+                    key = info.key,
+                    cred = info.cred,
+                )
+            }
 
         /** The final path component of a relay base URL. */
-        fun room(relayBaseUrl: String): String? {
-            val uri = runCatching { URI(relayBaseUrl.trim()) }.getOrNull() ?: return null
-            if (uri.host.isNullOrEmpty()) return null
-            return uri.path
-                ?.split('/')
-                ?.lastOrNull { it.isNotEmpty() }
-                ?.takeIf { it.isNotEmpty() }
-        }
+        fun room(relayBaseUrl: String): String? =
+            withCore { core -> core.stashRoomFromRelayBaseUrl(relayBaseUrl) }
     }
 }
 
@@ -120,32 +109,12 @@ object StashEnvelope {
     const val VERSION: Int = 1
     const val NONCE_BYTES: Int = 12
     const val TAG_BYTES: Int = 16
-    private const val HEADER_BYTES: Int = 2
-    private val platformTransforms = listOf(
-        "ChaCha20-Poly1305",
-        "ChaCha20/Poly1305/NoPadding",
-    )
-    private val compatibilityProvider by lazy { BouncyCastleProvider() }
-    @Volatile private var support: Boolean? = null
 
     /**
-     * API 28 has the platform transform. API 26 and 27 fall back to the bundled
-     * Bouncy Castle provider, which is an audited implementation of RFC 7539.
+     * ChaCha20-Poly1305 runs in `Mizar-Core` on every API level, so the same
+     * implementation seals and opens on Android, iOS and the desktop.
      */
-    fun isSupported(): Boolean = support ?: synchronized(this) {
-        support ?: run {
-            val found = runCatching {
-                initializeCipher(
-                    mode = Cipher.ENCRYPT_MODE,
-                    key = ByteArray(32),
-                    nonce = ByteArray(NONCE_BYTES),
-                    aad = "",
-                )
-            }.isSuccess
-            support = found
-            found
-        }
-    }
+    fun isSupported(): Boolean = true
 
     fun aad(
         room: String,
@@ -153,114 +122,58 @@ object StashEnvelope {
         deviceId: String,
         bundleId: String,
         createdAt: Long,
-    ): String = "v1|$room|$hostId|$deviceId|$bundleId|$createdAt"
+    ): String = withCore { core ->
+        core.stashEnvelopeAad(room, hostId, deviceId, bundleId, createdAt)
+    }
 
-    fun open(envelope: ByteArray, key: ByteArray, aad: String): ByteArray {
-        if (envelope.size < HEADER_BYTES + NONCE_BYTES + TAG_BYTES) {
-            throw StashException.MalformedEnvelope
+    fun open(envelope: ByteArray, key: ByteArray, aad: String): ByteArray = try {
+        withCore { core ->
+            core.stashEnvelopeOpen(envelope, key, aad)
         }
-        if (envelope[0].toInt() and 0xff != VERSION) {
-            throw StashException.UnsupportedVersion
-        }
-        val nonce = envelope.copyOfRange(HEADER_BYTES, HEADER_BYTES + NONCE_BYTES)
-        val sealed = envelope.copyOfRange(HEADER_BYTES + NONCE_BYTES, envelope.size)
-        return try {
-            val cipher = initializeCipher(Cipher.DECRYPT_MODE, key, nonce, aad)
-            cipher.doFinal(sealed)
-        } catch (_: AEADBadTagException) {
-            throw StashException.AuthenticationFailed
-        } catch (_: BadPaddingException) {
-            throw StashException.AuthenticationFailed
-        } catch (_: java.security.NoSuchAlgorithmException) {
-            throw StashException.CryptoUnavailable
-        } catch (_: java.security.NoSuchProviderException) {
-            throw StashException.CryptoUnavailable
-        } catch (_: java.security.InvalidKeyException) {
-            throw StashException.CryptoUnavailable
-        } catch (_: GeneralSecurityException) {
-            throw StashException.MalformedEnvelope
-        }
+    } catch (error: MizarCoreException) {
+        throw mapError(error.ffi)
     }
 
     /** Used by tests and future producers. The app itself only opens envelopes. */
     fun seal(plaintext: ByteArray, key: ByteArray, nonce: ByteArray, aad: String): ByteArray {
         require(nonce.size == NONCE_BYTES)
-        val cipher = initializeCipher(Cipher.ENCRYPT_MODE, key, nonce, aad)
-        val sealed = cipher.doFinal(plaintext)
-        return byteArrayOf(VERSION.toByte(), 0) + nonce + sealed
+        return try {
+            withCore { core ->
+                core.stashEnvelopeSeal(plaintext, key, nonce, aad)
+            }
+        } catch (error: MizarCoreException) {
+            throw mapError(error.ffi)
+        }
     }
 
-    internal fun hasCompatibilityProvider(): Boolean =
-        runCatching {
-            initializeCipher(
-                mode = Cipher.ENCRYPT_MODE,
-                key = ByteArray(32),
-                nonce = ByteArray(NONCE_BYTES),
-                aad = "",
-                compatibilityOnly = true,
-            )
-        }.isSuccess
+    /**
+     * API 26 compatibility entry points retained for the protocol test suite.
+     * There is no second implementation: the shared kernel's ChaCha20-Poly1305
+     * works on every supported API level.
+     */
+    internal fun hasCompatibilityProvider(): Boolean = true
 
     internal fun sealWithCompatibilityProvider(
         plaintext: ByteArray,
         key: ByteArray,
         nonce: ByteArray,
         aad: String,
-    ): ByteArray {
-        require(nonce.size == NONCE_BYTES)
-        val cipher = initializeCipher(
-            mode = Cipher.ENCRYPT_MODE,
-            key = key,
-            nonce = nonce,
-            aad = aad,
-            compatibilityOnly = true,
-        )
-        return byteArrayOf(VERSION.toByte(), 0) + nonce + cipher.doFinal(plaintext)
-    }
+    ): ByteArray = seal(plaintext, key, nonce, aad)
 
     internal fun openWithCompatibilityProvider(
         envelope: ByteArray,
         key: ByteArray,
         aad: String,
-    ): ByteArray {
-        val nonce = envelope.copyOfRange(HEADER_BYTES, HEADER_BYTES + NONCE_BYTES)
-        val sealed = envelope.copyOfRange(HEADER_BYTES + NONCE_BYTES, envelope.size)
-        val cipher = initializeCipher(
-            mode = Cipher.DECRYPT_MODE,
-            key = key,
-            nonce = nonce,
-            aad = aad,
-            compatibilityOnly = true,
-        )
-        return cipher.doFinal(sealed)
-    }
+    ): ByteArray = open(envelope, key, aad)
 
-    private fun initializeCipher(
-        mode: Int,
-        key: ByteArray,
-        nonce: ByteArray,
-        aad: String,
-        compatibilityOnly: Boolean = false,
-    ): Cipher {
-        if (!compatibilityOnly) {
-            for (transform in platformTransforms) {
-                try {
-                    return Cipher.getInstance(transform).also { cipher ->
-                        cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
-                        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
-                    }
-                } catch (_: Throwable) {}
-            }
-        }
-        for (transform in platformTransforms) {
-            try {
-                return Cipher.getInstance(transform, compatibilityProvider).also { cipher ->
-                    cipher.init(mode, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
-                    cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
-                }
-            } catch (_: Throwable) {}
-        }
-        throw StashException.CryptoUnavailable
+    private fun mapError(error: FfiException): StashException = when (error) {
+        is FfiException.StashMalformedEnvelope -> StashException.MalformedEnvelope
+        is FfiException.StashUnsupportedVersion -> StashException.UnsupportedVersion
+        is FfiException.StashAuthenticationFailed -> StashException.AuthenticationFailed
+        // A malformed local key/nonce or any unexpected bridge failure is a local
+        // capability problem, never a malformed wire envelope: the letter must be
+        // kept (deferred), not permanently retired.
+        else -> StashException.CryptoUnavailable
     }
 }
 
@@ -515,26 +428,24 @@ class StashClient(
         if (response.status == 404) return StashPullResult.NotAvailable
         if (response.status !in 200..299) throw StashException.HttpStatus(response.status)
         if (response.body.size > STASH_MAX_RESPONSE_BYTES) throw StashException.ResponseTooLarge
-        val root = runCatching {
-            WIRE_JSON.parseToJsonElement(response.body.toString(Charsets.UTF_8)).jsonObject
-        }.getOrNull() ?: throw StashException.MalformedResponse
-        val bundles = root["bundles"]?.jsonArray ?: throw StashException.MalformedResponse
+        val entries = try {
+            withCore { core ->
+                core.stashParsePullResponse(response.body.toString(Charsets.UTF_8))
+            }
+        } catch (_: me.shirazu.mizar.kit.core.MizarCoreException) {
+            throw StashException.MalformedResponse
+        }
         return StashPullResult.Bundles(
-            bundles.mapNotNull { element ->
-                val entry = element as? JsonObject ?: return@mapNotNull null
-                val bundleId = entry.optionalString("bundleId")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val sessionId = entry.optionalString("sessionId")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val createdAt = entry.optionalLong("createdAt") ?: return@mapNotNull null
-                val encoded = entry.optionalString("envelope") ?: return@mapNotNull null
-                val envelope = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull()
-                    ?: return@mapNotNull null
-                if (envelope.size > MAX_ENVELOPE_BYTES) return@mapNotNull null
+            entries.mapNotNull { entry ->
+                if (entry.bundleId.isEmpty() || entry.envelope.size > MAX_ENVELOPE_BYTES) {
+                    return@mapNotNull null
+                }
                 StashPulledEnvelope(
-                    bundleId = bundleId,
-                    sessionId = sessionId,
-                    createdAt = createdAt,
-                    bytes = entry.optionalInt("bytes") ?: envelope.size,
-                    envelope = envelope,
+                    bundleId = entry.bundleId,
+                    sessionId = entry.sessionId,
+                    createdAt = entry.createdAt,
+                    bytes = entry.bytes.toInt(),
+                    envelope = entry.envelope,
                 )
             },
         )
@@ -584,9 +495,8 @@ class StashClient(
         val canonical = bundleIds.filter { it.isNotBlank() }.distinct()
         if (canonical.isEmpty()) return
         val url = endpoint("/stash/v1/ack") ?: throw StashException.BadUrl
-        val body = buildJsonObject {
-            put("bundleIds", JsonArray(canonical.map(::JsonPrimitive)))
-        }.toString().toByteArray(Charsets.UTF_8)
+        val body = withCore { core -> core.stashAckBodyJson(canonical) }
+            .toByteArray(Charsets.UTF_8)
         val response = transport.execute(
             method = "POST",
             url = url,
@@ -627,33 +537,4 @@ private fun JsonObject.optionalLongBits(key: String): Long? {
     val raw = this[key] ?: return null
     if (raw !is JsonPrimitive || raw.isString) return null
     return raw.content.toLongOrNull() ?: raw.content.toULongOrNull()?.toLong()
-}
-
-private fun sha256Hex(value: String): String =
-    MessageDigest.getInstance("SHA-256")
-        .digest(value.toByteArray(Charsets.UTF_8))
-        .joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xff) }
-
-private fun hkdfSha256(ikm: ByteArray, salt: ByteArray, info: ByteArray, size: Int): ByteArray {
-    require(size > 0 && size <= 255 * 32)
-    val mac = Mac.getInstance("HmacSHA256")
-    mac.init(SecretKeySpec(salt, "HmacSHA256"))
-    val prk = mac.doFinal(ikm)
-    mac.init(SecretKeySpec(prk, "HmacSHA256"))
-    val output = ByteArray(size)
-    var previous = ByteArray(0)
-    var offset = 0
-    var counter = 1
-    while (offset < size) {
-        mac.reset()
-        mac.update(previous)
-        mac.update(info)
-        mac.update(counter.toByte())
-        previous = mac.doFinal()
-        val take = minOf(previous.size, size - offset)
-        previous.copyInto(output, destinationOffset = offset, endIndex = take)
-        offset += take
-        counter++
-    }
-    return output
 }

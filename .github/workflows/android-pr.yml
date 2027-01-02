@@ -26,7 +26,9 @@ on:
     branches: [main]
     paths:
       - 'app/**'
+      - 'app/src/main/jniLibs/**'
       - 'mizarkit/**'
+      - 'mizar-core-stamp.txt'
       - 'mizarkit-android-api/**'
       - 'protocol/**'
       - 'gradle/**'
@@ -35,7 +37,9 @@ on:
   pull_request:
     paths:
       - 'app/**'
+      - 'app/src/main/jniLibs/**'
       - 'mizarkit/**'
+      - 'mizar-core-stamp.txt'
       - 'mizarkit-android-api/**'
       - 'protocol/**'
       - 'gradle/**'
@@ -70,6 +74,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: dtolnay/rust-toolchain@1.99.1
 
       - name: Cache Gradle user home
         uses: actions/cache@v4
@@ -117,6 +123,22 @@ jobs:
             exit 1
           fi
 
+      # The JVM suites exercise the same UniFFI bridge as the device. The
+      # vendored .so files are Android ELF and cannot load in a Linux JVM, so
+      # build the host cdylib from the exact Mizar-Core commit named in the
+      # stamp. It is test-only and never enters the APK.
+      - name: Build Mizar-Core host library for JVM tests
+        run: |
+          commit=$(awk '/^commit / { print $2; exit }' mizar-core-stamp.txt)
+          echo "Mizar-Core commit: $commit"
+          git clone --filter=blob:none --no-checkout https://github.com/DSH-Mizar-Dev/Mizar-Core.git ../Mizar-Core
+          git -C ../Mizar-Core checkout "$commit"
+          cargo build -p mizar-ffi --release --manifest-path ../Mizar-Core/Cargo.toml --target-dir /tmp/mizar-host
+          ls -l /tmp/mizar-host/release/libmizar_ffi.*
+
+      - name: Verify Mizar-Core artifacts
+        run: bash scripts/check-mizar-core.sh
+
       - name: Unit tests, lint and debug build
         env:
           GRADLE_USER_HOME: ${{ github.workspace }}/.gradle-home
@@ -127,6 +149,7 @@ jobs:
           # the dependency cache makes the retry cheaper than the first try.
           for attempt in 1 2 3; do
             if ./gradlew --no-daemon --console=plain \
+              -PmizarCoreHostLib=/tmp/mizar-host/release \
               :mizarkit-android-api:androidApiCheck \
               :mizarkit:test :app:testDebugUnitTest :localagent:test :app:assembleDebug :app:lintDebug; then
               exit 0

@@ -120,6 +120,32 @@ object SourceSyntaxHighlighter {
     /** The most UTF-8 bytes of a file that are coloured. */
     const val DEFAULT_BYTE_LIMIT: Int = 262_144
 
+    private data class TokenKey(
+        val source: String,
+        val language: CodeSyntaxLanguage,
+        val byteLimit: Int,
+    )
+
+    private data class LinesKey(
+        val source: String,
+        val language: CodeSyntaxLanguage,
+        val byteLimit: Int,
+    )
+
+    private val tokenCache = object : LinkedHashMap<TokenKey, List<CodeTokenSpan>>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<TokenKey, List<CodeTokenSpan>>?,
+        ): Boolean = size > MAX_CACHE_ENTRIES
+    }
+
+    private val linesCache = object : LinkedHashMap<LinesKey, List<CodeLine>>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<LinesKey, List<CodeLine>>?,
+        ): Boolean = size > MAX_CACHE_ENTRIES
+    }
+
+    private const val MAX_CACHE_ENTRIES = 64
+
     /** Colour the whole source as [language], stopping at the byte budget. */
     fun tokenize(
         source: String,
@@ -127,11 +153,15 @@ object SourceSyntaxHighlighter {
         byteLimit: Int = DEFAULT_BYTE_LIMIT,
     ): List<CodeTokenSpan> {
         if (language == CodeSyntaxLanguage.PLAIN || source.isEmpty() || byteLimit <= 0) return emptyList()
+        val key = TokenKey(source, language, byteLimit)
+        synchronized(tokenCache) { tokenCache[key]?.let { return it } }
         val limit = prefixEnd(source, byteLimit)
         if (limit <= 0) return emptyList()
         val lexer = Lexer(source, language, limit)
         lexer.run()
-        return lexer.tokens
+        val tokens = lexer.tokens
+        synchronized(tokenCache) { tokenCache[key] = tokens }
+        return tokens
     }
 
     /** Colour the whole source, choosing the language from [fileName]. */
@@ -154,6 +184,8 @@ object SourceSyntaxHighlighter {
         byteLimit: Int = DEFAULT_BYTE_LIMIT,
     ): List<CodeLine> {
         if (source.isEmpty()) return emptyList()
+        val key = LinesKey(source, language, byteLimit)
+        synchronized(linesCache) { linesCache[key]?.let { return it } }
         val tokens = tokenize(source, language, byteLimit)
         val result = ArrayList<CodeLine>()
         var tokenCursor = 0
@@ -185,6 +217,7 @@ object SourceSyntaxHighlighter {
             lineStart = newline + 1
             lineNumber++
         }
+        synchronized(linesCache) { linesCache[key] = result }
         return result
     }
 

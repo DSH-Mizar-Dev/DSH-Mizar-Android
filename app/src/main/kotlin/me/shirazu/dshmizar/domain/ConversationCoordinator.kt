@@ -1,10 +1,10 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -22,12 +22,13 @@ import me.shirazu.mizar.kit.SessionStatsResult
 import me.shirazu.mizar.kit.StashConversationProjection
 import me.shirazu.mizar.kit.jsonBool
 import me.shirazu.mizar.kit.jsonInt
-import me.shirazu.mizar.kit.jsonLong
 import me.shirazu.mizar.kit.get
 import me.shirazu.mizar.kit.isStashSynthetic
 import me.shirazu.mizar.kit.jsonString
 import me.shirazu.mizar.kit.mergeConversations
 import me.shirazu.mizar.kit.mergeTurns
+import me.shirazu.mizar.kit.core.parseCoreObject
+import uniffi.mizar_ffi.SessionMessagesQuery
 
 /** One full page: the window a session opens with. */
 internal const val CONVERSATION_FULL_PAGE = 200
@@ -155,7 +156,12 @@ internal class ConversationCoordinator(
         }
 
         try {
-            val stats = socket.stats(payload("sessionId" to jsonString(sessionId)))
+            val stats = socket.stats(
+                coreObject(
+                    withCore { core -> core.sessionIdJson(sessionId) },
+                    "session.stats payload",
+                ),
+            )
             if (started != epoch()) {
                 store.update { it.copy(loadingConversation = false) }
                 return
@@ -187,14 +193,11 @@ internal class ConversationCoordinator(
         val started = epoch()
         val bundle = try {
             socket.refresh(
-                payload(
-                    *buildList {
-                        addAll(addressOf(sessionId))
-                        add("maxMessages" to jsonInt(tail))
-                        // Absent, not null: a refresh always has a position to ask from,
-                        // and `null` would claim the screen holds nothing.
-                        afterSeq?.let { add("afterSeq" to jsonLong(it)) }
-                    }.toTypedArray(),
+                queryPayload(
+                    sessionId = sessionId,
+                    maxMessages = tail,
+                    afterSeq = afterSeq,
+                    afterIsNull = false,
                 ),
             )
         } catch (error: Throwable) {
@@ -239,10 +242,25 @@ internal class ConversationCoordinator(
 
         return try {
             val page = socket.messages(
-                payload(
-                    *addressOf(sessionId),
-                    "maxMessages" to jsonInt(OLDER_PAGE),
-                    "beforeSeq" to jsonLong(before),
+                coreObject(
+                    withCore { core ->
+                        core.sessionMessagesJson(
+                            SessionMessagesQuery(
+                                sessionId = sessionId,
+                                parentSessionId = SessionLineage.parentOf(store.state.value.sessions, sessionId).orEmpty(),
+                                includeParent = SessionLineage.parentOf(store.state.value.sessions, sessionId) != null,
+                                beforeSeq = before,
+                                includeBefore = true,
+                                afterSeq = 0L,
+                                includeAfter = false,
+                                afterIsNull = false,
+                                maxMessages = OLDER_PAGE.toLong(),
+                                updatedAtMs = 0L,
+                                includeUpdatedAt = false,
+                            ),
+                        )
+                    },
+                    "session.messages older-page query",
                 ),
             )
             val reached = page.records.firstNotNullOfOrNull { SessionRecord(it).seq }
@@ -452,19 +470,43 @@ internal class ConversationCoordinator(
         buildJsonObject { for ((key, value) in members) put(key, value) }
 
     private fun pagePayload(sessionId: String, tail: Int, afterSeq: Long?): JsonObject =
-        payload(
-            *buildList {
-                addAll(addressOf(sessionId))
-                add("maxMessages" to jsonInt(tail))
-                // A number is this screen's own claim about what it holds; `null`
-                // is the claim that it holds **nothing**. The difference matters
-                // since plugin 0.8.3: an *absent* key is silence, and the host
-                // answers silence from a ledger of what it already delivered to
-                // this device -- so a cold screen that stayed quiet would be sent
-                // only the records after the last delivery and open empty.
-                add("afterSeq" to (afterSeq?.let { jsonLong(it) } ?: JsonNull))
-            }.toTypedArray(),
-        )
+        queryPayload(sessionId, tail, afterSeq, afterIsNull = afterSeq == null)
+
+    /**
+     * Build `session.messages`/`session.refresh` from the shared kernel query
+     * adapter. `afterSeq` stays a number when known and `null` when the screen
+     * claims it holds nothing; absent means "leave it off the wire".
+     */
+    private fun queryPayload(
+        sessionId: String,
+        maxMessages: Int,
+        afterSeq: Long?,
+        afterIsNull: Boolean,
+    ): JsonObject {
+        val parent = SessionLineage.parentOf(store.state.value.sessions, sessionId)
+        val json = withCore { core ->
+            core.sessionMessagesJson(
+                SessionMessagesQuery(
+                    sessionId = sessionId,
+                    parentSessionId = parent.orEmpty(),
+                    includeParent = parent != null,
+                    beforeSeq = 0L,
+                    includeBefore = false,
+                    afterSeq = afterSeq ?: 0L,
+                    includeAfter = afterSeq != null,
+                    afterIsNull = afterIsNull,
+                    maxMessages = maxMessages.toLong(),
+                    updatedAtMs = 0L,
+                    includeUpdatedAt = false,
+                ),
+            )
+        }
+        return coreObject(json, "session.messages query")
+    }
+
+    private fun coreObject(json: String, what: String): JsonObject =
+        parseCoreObject(json)
+            ?: throw IllegalStateException("Mizar-Core produced an invalid $what")
 
     private companion object {
         /** The page an "older" read asks for: the same size as a first page. */

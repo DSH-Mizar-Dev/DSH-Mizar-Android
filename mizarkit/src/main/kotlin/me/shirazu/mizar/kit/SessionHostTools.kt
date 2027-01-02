@@ -1,5 +1,6 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
@@ -14,6 +15,10 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
+import me.shirazu.mizar.kit.core.MizarCore
+import me.shirazu.mizar.kit.core.coreInt
+import me.shirazu.mizar.kit.core.coreString
+import me.shirazu.mizar.kit.core.parseCoreArray
 
 /**
  * The P1-2 host tools: background tasks, the detailed working-tree read and one
@@ -414,96 +419,28 @@ object UnifiedDiffParser {
         val directory: String?,
     )
 
-    private val noisyHeaders = listOf(
-        "diff --git ",
-        "index ",
-        "--- ",
-        "+++ ",
-        "new file mode ",
-        "deleted file mode ",
-        "old mode ",
-        "new mode ",
-        "similarity index ",
-        "rename from ",
-        "rename to ",
-        "copy from ",
-        "copy to ",
-    )
-
     /** Parse a patch into display rows. */
     fun parse(patch: String): List<UnifiedDiffLine> {
-        val result = mutableListOf<UnifiedDiffLine>()
-        var oldLine = 0
-        var newLine = 0
-        var inHunk = false
-        var nextId = 0
-
-        fun append(kind: LineKind, text: String, old: Int?, new: Int?) {
-            result += UnifiedDiffLine(
-                id = nextId,
-                kind = kind,
-                text = text,
-                oldLine = old,
-                newLine = new,
+        val json = withCore { core -> core.unifiedDiffParseJson(patch) }
+        val rows = parseCoreArray(json) ?: return emptyList()
+        return rows.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            UnifiedDiffLine(
+                id = obj.coreInt("id")?.toInt() ?: return@mapNotNull null,
+                kind = when (obj.coreString("kind")) {
+                    "fileHeader" -> LineKind.FILE_HEADER
+                    "hunkHeader" -> LineKind.HUNK_HEADER
+                    "context" -> LineKind.CONTEXT
+                    "addition" -> LineKind.ADDITION
+                    "deletion" -> LineKind.DELETION
+                    "meta" -> LineKind.META
+                    else -> LineKind.META
+                },
+                text = obj.coreString("text") ?: "",
+                oldLine = obj.coreInt("oldLine")?.toInt(),
+                newLine = obj.coreInt("newLine")?.toInt(),
             )
-            nextId += 1
         }
-
-        for (raw in patch.split("\n")) {
-            var line = raw
-            if (line.endsWith("\r")) line = line.dropLast(1)
-            if (line.isEmpty()) continue
-
-            if (line.startsWith("@@")) {
-                val range = parseHunkRange(line)
-                if (range != null) {
-                    oldLine = range.first
-                    newLine = range.second
-                    inHunk = true
-                    append(LineKind.HUNK_HEADER, line.trim(), old = null, new = null)
-                }
-                continue
-            }
-
-            if (line.startsWith("\\")) {
-                append(LineKind.META, line.trim(), old = null, new = null)
-                continue
-            }
-
-            if (isNoisyGitHeader(line)) continue
-
-            if (line.startsWith("Binary files ") || line.startsWith("Only in ")) {
-                append(LineKind.FILE_HEADER, line, old = null, new = null)
-                continue
-            }
-
-            if (!inHunk) continue
-
-            when {
-                line.startsWith("+") -> {
-                    append(LineKind.ADDITION, line.substring(1), old = null, new = newLine)
-                    newLine += 1
-                }
-
-                line.startsWith("-") -> {
-                    append(LineKind.DELETION, line.substring(1), old = oldLine, new = null)
-                    oldLine += 1
-                }
-
-                line.startsWith(" ") -> {
-                    append(LineKind.CONTEXT, line.substring(1), old = oldLine, new = newLine)
-                    oldLine += 1
-                    newLine += 1
-                }
-
-                else -> {
-                    // Malformed or unexpected hunk body: keep it quiet rather than
-                    // dropping content the operator may need to read.
-                    append(LineKind.META, line, old = null, new = null)
-                }
-            }
-        }
-        return result
     }
 
     /**
@@ -513,40 +450,8 @@ object UnifiedDiffParser {
      * `SplitPath("README.md", null)`.
      */
     fun splitPath(path: String): SplitPath {
-        val trimmed = path.trim()
-        val slash = trimmed.lastIndexOf('/')
-        if (slash < 0) return SplitPath(fileName = trimmed, directory = null)
-        val file = trimmed.substring(slash + 1)
-        var directory = trimmed.substring(0, slash)
-        while (directory.endsWith("/")) directory = directory.dropLast(1)
-        return SplitPath(
-            fileName = if (file.isEmpty()) trimmed else file,
-            directory = directory.ifEmpty { null },
-        )
-    }
-
-    private fun isNoisyGitHeader(line: String): Boolean =
-        noisyHeaders.any { line.startsWith(it) }
-
-    /** Read `@@ -oldStart[,count] +newStart[,count] @@` into a (old, new) pair. */
-    private fun parseHunkRange(line: String): Pair<Int, Int>? {
-        val start = line.indexOf("@@")
-        if (start < 0) return null
-        val end = line.indexOf("@@", startIndex = start + 2)
-        if (end < 0) return null
-        val inner = line.substring(start + 2, end).trim()
-        val tokens = inner.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (tokens.size < 2) return null
-        val oldStart = parseRangeStart(tokens[0], '-') ?: return null
-        val newStart = parseRangeStart(tokens[1], '+') ?: return null
-        return oldStart to newStart
-    }
-
-    private fun parseRangeStart(token: String, prefix: Char): Int? {
-        if (token.isEmpty() || token[0] != prefix) return null
-        val body = token.substring(1)
-        val first = body.substringBefore(',')
-        return first.toIntOrNull()
+        val split = withCore { core -> core.unifiedDiffSplitPath(path) }
+        return SplitPath(fileName = split.fileName, directory = split.directory)
     }
 }
 

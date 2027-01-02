@@ -98,7 +98,23 @@ kotlin {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    val hostLib = providers.gradleProperty("mizarCoreHostLib")
+        .orElse(providers.environmentVariable("MIZAR_CORE_HOST_LIB"))
+        .orNull
+    if (hostLib != null) {
+        systemProperty("jna.library.path", hostLib)
+    } else {
+        logger.warn(
+            "Unit tests need the host Mizar-Core library: pass " +
+                "-PmizarCoreHostLib=<dir containing libmizar_ffi> or set MIZAR_CORE_HOST_LIB",
+        )
+    }
+}
+
 dependencies {
+    // JNA Android runtime for the UniFFI-generated Kotlin bindings.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     implementation(project(":mizarkit"))
     // The local agent (experimental): the iOS local kernel's JS bundle on
     // QuickJS. The app gains the module's classes, assets and native libraries;
@@ -134,6 +150,9 @@ dependencies {
     implementation(libs.firebase.messaging)
 
     testImplementation(libs.junit4)
+    // Host JVM tests exercise the same UniFFI bridge as the device. Test-only; the
+    // shipped APK uses the vendored jniLibs through the AAR above.
+    testRuntimeOnly("net.java.dev.jna:jna:5.17.0")
     // Virtual time. The connection monitor polls on a real clock, so its tests used
     // to wait 30-80 real milliseconds per case and were only as stable as the machine.
     testImplementation(libs.kotlinx.coroutines.test)

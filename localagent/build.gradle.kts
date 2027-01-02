@@ -58,6 +58,20 @@ kotlin {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    val hostLib = providers.gradleProperty("mizarCoreHostLib")
+        .orElse(providers.environmentVariable("MIZAR_CORE_HOST_LIB"))
+        .orNull
+    if (hostLib != null) {
+        systemProperty("jna.library.path", hostLib)
+    } else {
+        logger.warn(
+            "Unit tests need the host Mizar-Core library: pass " +
+                "-PmizarCoreHostLib=<dir containing libmizar_ffi> or set MIZAR_CORE_HOST_LIB",
+        )
+    }
+}
+
 dependencies {
     // The engine is not a dependency: QuickJS-NG 0.10.1 is vendored in
     // `src/main/cpp/quickjs` and the JNI bridge next to it is compiled into
@@ -80,6 +94,8 @@ dependencies {
 
     testImplementation(libs.junit4)
     testImplementation(libs.kotlinx.coroutines.test)
+    // The protocol kit runs through UniFFI; host JVM tests load the host cdylib.
+    testRuntimeOnly("net.java.dev.jna:jna:5.17.0")
 
     androidTestImplementation(libs.junit4)
     androidTestImplementation(libs.androidx.test.junit)

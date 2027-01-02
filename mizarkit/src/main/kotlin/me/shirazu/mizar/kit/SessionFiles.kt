@@ -1,12 +1,26 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.withCore
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import me.shirazu.mizar.kit.core.MizarCore
+import me.shirazu.mizar.kit.core.coreArray
+import me.shirazu.mizar.kit.core.coreBool
+import me.shirazu.mizar.kit.core.coreInt
+import me.shirazu.mizar.kit.core.coreString
+import me.shirazu.mizar.kit.core.parseCoreArray
+import me.shirazu.mizar.kit.core.parseCoreJson
+
 /**
  * One session's own files: what it delivered, what it wrote or edited, and
  * what the operator has already opened.
  *
- * Ported from iOS `SessionFiles.swift`. The decisions that would be wrong if a
- * view made them — which path is the same file, which row wins, whether a line
- * delta is real — live here as pure values so the JVM suite can pin them.
+ * The folding rules live in `Mizar-Core` (`mizar-session`): path normalization,
+ * git path matching and the delivered/modified bucket merge all run through
+ * `files_normalize_path`, `files_match_git_index` and
+ * `files_aggregate_outputs_json`. This file keeps the Kotlin models and the
+ * preview-history tagging the app already draws.
  */
 
 /**
@@ -45,6 +59,16 @@ enum class PreviewKind(val badge: String) {
                 "docx" -> DOCX
                 else -> OTHER
             }
+        }
+
+        /** Map the kernel's wire kind back to the shell model. */
+        internal fun fromWire(kind: String?): PreviewKind = when (kind) {
+            "markdown" -> MARKDOWN
+            "pdf" -> PDF
+            "word" -> DOCX
+            "image" -> IMAGE
+            "text", "source" -> TEXT
+            else -> OTHER
         }
     }
 }
@@ -160,36 +184,12 @@ object SessionFilesAggregator {
     /**
      * A path the phone can compare across a delivered card, a narrative action,
      * and a git entry.
-     *
-     * Spaces go, a leading `./` goes, and a non-empty workspace root is stripped
-     * so `/repo/a/b.swift` and `a/b.swift` are the same file. Case is preserved,
-     * matching iOS: the host owns filesystem case semantics.
      */
-    fun normalizePath(raw: String, workspaceRoot: String? = null): String {
-        var value = raw.trim()
-        while (value.startsWith("./")) {
-            value = value.removePrefix("./")
-        }
-        val root = normalizedRoot(workspaceRoot)
-        if (root != null) {
-            if (value == root) return ""
-            val prefix = "$root/"
-            if (value.startsWith(prefix)) {
-                value = value.removePrefix(prefix)
-            }
-        }
-        while (value.startsWith("./")) {
-            value = value.removePrefix("./")
-        }
-        return value
-    }
+    fun normalizePath(raw: String, workspaceRoot: String? = null): String =
+        withCore { core -> core.filesNormalizePath(raw, workspaceRoot) }
 
     /**
      * The git path a preview path names, when it names one.
-     *
-     * Exact after normalization wins. An absolute preview path may also match
-     * the suffix `/<entry>` when the workspace root was not available to strip.
-     * Several suffix hits resolve to the longest unique path.
      *
      * @return the matching entry from [gitPaths] as given, or `null`.
      */
@@ -197,7 +197,11 @@ object SessionFilesAggregator {
         previewPath: String,
         gitPaths: Collection<String>,
         workspaceRoot: String? = null,
-    ): String? = matchGitEntry(previewPath, gitPaths, workspaceRoot) { it }
+    ): String? {
+        val paths = gitPaths.toList()
+        val index = matchIndex(previewPath, paths, workspaceRoot)
+        return if (index in paths.indices) paths[index] else null
+    }
 
     /**
      * The same matching rule over the working tree's file entries.
@@ -222,21 +226,22 @@ object SessionFilesAggregator {
         workspaceRoot: String? = null,
         pathOf: (T) -> String,
     ): T? {
-        val normalized = normalizePath(previewPath, workspaceRoot)
-        if (normalized.isNotEmpty()) {
-            entries.firstOrNull { normalizePath(pathOf(it), workspaceRoot) == normalized }
-                ?.let { return it }
+        val list = entries.toList()
+        val paths = list.map(pathOf)
+        val index = matchIndex(previewPath, paths, workspaceRoot)
+        return if (index in list.indices) list[index] else null
+    }
+
+    private fun matchIndex(
+        previewPath: String,
+        paths: List<String>,
+        workspaceRoot: String?,
+    ): Int {
+        val json = JsonArray(paths.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString()
+        val index = withCore { core ->
+            core.filesMatchGitIndex(previewPath, json, workspaceRoot)
         }
-        val raw = previewPath.trim()
-        if (!raw.startsWith("/")) return null
-        val matches = entries.filter { entry ->
-            val entryPath = pathOf(entry).trim()
-            entryPath.isNotEmpty() && raw.endsWith("/$entryPath")
-        }
-        val longest = matches.maxByOrNull { pathOf(it).length } ?: return null
-        val longestLength = pathOf(longest).length
-        val tied = matches.filter { pathOf(it).length == longestLength }
-        return if (tied.size == 1) longest else null
+        return index.toInt()
     }
 
     /**
@@ -255,268 +260,81 @@ object SessionFilesAggregator {
         workspaceRoot: String? = null,
         gitPaths: Collection<String> = emptyList(),
     ): SessionFilesSnapshot {
-        val fold = Fold(workspaceRoot, gitPaths)
-        fold.recordDelivered(turns)
-        if (narrative != null) {
-            for (segment in narrative.orderedSegments) {
-                fold.record(segment.items, segment.turn)
-            }
-        }
-        val outputs = fold.orderedOutputs()
         val history = previewHistory.map { item ->
             SessionPreviewRecord(item = item, isCachedOffline = cachedIds.contains(item.id))
         }
+        val turnsJson = JsonArray(
+            turns.map { turn ->
+                val files = JsonArray(
+                    turn.deliverables.map { file ->
+                        JsonObject(
+                            buildMap<String, kotlinx.serialization.json.JsonElement> {
+                                put("path", kotlinx.serialization.json.JsonPrimitive(file.path))
+                                if (file.description != null) {
+                                    put("detail", kotlinx.serialization.json.JsonPrimitive(file.description))
+                                }
+                            },
+                        )
+                    },
+                )
+                JsonObject(
+                    buildMap<String, kotlinx.serialization.json.JsonElement> {
+                        put("turn", turn.turn?.let { kotlinx.serialization.json.JsonPrimitive(it) } ?: JsonNull)
+                        put("lastTurn", JsonNull)
+                        put("files", files)
+                    },
+                )
+            },
+        ).toString()
+        val narrativeJson = if (narrative == null) {
+            "null"
+        } else {
+            JsonArray(narrative.segments.map { NarrativeJson.encodeSegment(it) }).toString()
+        }
+        val gitJson = JsonArray(
+            gitPaths.map { kotlinx.serialization.json.JsonPrimitive(it) },
+        ).toString()
+        val outputJson = withCore { core ->
+            core.filesAggregateOutputsJson(
+                turnsJson = turnsJson,
+                narrativeJson = narrativeJson,
+                workspaceRoot = workspaceRoot,
+                gitPathsJson = gitJson,
+            )
+        }
+        val outputs = parseCoreArray(outputJson)?.mapNotNull(::decodeOutput).orEmpty()
         return SessionFilesSnapshot(outputs = outputs, previewHistory = history)
     }
 
-    // MARK: - Folding
-
-    private class Fold(
-        private val workspaceRoot: String?,
-        private val gitPaths: Collection<String>,
-    ) {
-        private val buckets = LinkedHashMap<String, Bucket>()
-        private var appearance = 0
-
-        fun recordDelivered(turns: List<ConversationTurn>) {
-            for (turn in turns) {
-                val turnNumber = turn.turn
-                for (file in turn.deliverables) {
-                    appearance += 1
-                    val normalized = normalizePath(file.path, workspaceRoot)
-                    val key = if (normalized.isEmpty()) fallbackKey(file.name) else normalized
-                    val bucket = buckets.getOrPut(key) { Bucket(key) }
-                    val display = displayPath(normalized, file.path)
-                    bucket.path = display
-                    bucket.previewPath = display
-                    val previous = bucket.deliveryAppearance
-                    bucket.delivered = newerDetail(bucket.delivered, file, appearance, previous)
-                    bucket.deliveryTurn = later(bucket.deliveryTurn, turnNumber)
-                    bucket.deliveryAppearance = appearance
-                    bucket.latestTurn = later(bucket.latestTurn, turnNumber)
-                }
-            }
+    private fun decodeOutput(element: kotlinx.serialization.json.JsonElement): SessionOutputFile? {
+        val obj = element as? JsonObject ?: return null
+        val id = obj.coreString("id") ?: return null
+        val path = obj.coreString("path") ?: return null
+        val previewPath = obj.coreString("previewPath")
+        val fileName = obj.coreString("fileName") ?: path.substringAfterLast('/')
+        val directory = obj.coreString("directory")
+        val kind = PreviewKind.fromWire(obj.coreString("kind"))
+        val deliveredElement = obj["delivered"] as? JsonObject
+        val delivered = deliveredElement?.let { delivered ->
+            val deliveredPath = delivered.coreString("path") ?: return@let null
+            DeliveredFile(
+                path = deliveredPath,
+                description = delivered.coreString("detail"),
+            )
         }
-
-        fun record(actions: List<NarrativeAction>, turn: Int?) {
-            for (action in actions) {
-                if (action.kind == NarrativeActionKind.WRITE || action.kind == NarrativeActionKind.EDIT) {
-                    appearance += 1
-                    apply(action, turn)
-                }
-                if (action.children.isNotEmpty()) {
-                    record(action.children, turn)
-                }
-            }
-        }
-
-        private fun apply(action: NarrativeAction, turn: Int?) {
-            val resolved = resolve(action, buckets.values.map { it.path })
-            val bucket = buckets.getOrPut(resolved.key) { Bucket(resolved.key) }
-            if (bucket.path.isEmpty()) {
-                bucket.path = resolved.display
-            }
-            if (bucket.previewPath == null) {
-                bucket.previewPath = resolved.previewPath
-            }
-            if (action.kind == NarrativeActionKind.WRITE) {
-                bucket.isCreated = true
-            }
-            if (action.kind == NarrativeActionKind.EDIT) {
-                bucket.isModified = true
-            }
-            bucket.addedLines += action.addedLines ?: 0
-            bucket.deletedLines += action.deletedLines ?: 0
-            bucket.latestTurn = later(bucket.latestTurn, turn)
-            bucket.touchTurn = later(bucket.touchTurn, turn)
-            bucket.touchAppearance = appearance
-            if (bucket.delivered == null && resolved.previewPath != null) {
-                bucket.path = displayPath(
-                    normalizePath(resolved.previewPath, workspaceRoot),
-                    resolved.previewPath,
-                )
-            }
-        }
-
-        private fun resolve(action: NarrativeAction, sessionPaths: List<String>): ResolvedPath {
-            val filePath = action.filePath?.trim()
-            if (!filePath.isNullOrEmpty()) {
-                return pathResult(filePath, workspaceRoot)
-            }
-            val target = action.target?.trim()
-            if (!target.isNullOrEmpty() && target.contains('/')) {
-                return pathResult(target, workspaceRoot)
-            }
-            val basename = target.orEmpty()
-            if (basename.isNotEmpty()) {
-                val match = uniquePath(basename, sessionPaths, workspaceRoot)
-                    ?: uniquePath(basename, gitPaths, workspaceRoot)
-                if (match != null) {
-                    return pathResult(match, workspaceRoot)
-                }
-            }
-            val name = basename.ifEmpty { "file" }
-            return ResolvedPath(key = fallbackKey(name), display = name, previewPath = null)
-        }
-
-        fun orderedOutputs(): List<SessionOutputFile> {
-            val delivered = buckets.values
-                .filter { it.delivered != null }
-                .sortedWith { lhs, rhs ->
-                    compareRecency(
-                        lhs.deliveryTurn,
-                        lhs.deliveryAppearance,
-                        rhs.deliveryTurn,
-                        rhs.deliveryAppearance,
-                    )
-                }
-            val modified = buckets.values
-                .filter { it.delivered == null && (it.isModified || it.isCreated) }
-                .sortedWith { lhs, rhs ->
-                    compareRecency(
-                        lhs.touchTurn,
-                        lhs.touchAppearance,
-                        rhs.touchTurn,
-                        rhs.touchAppearance,
-                    )
-                }
-            return (delivered + modified).map(::output)
-        }
-    }
-
-    private class Bucket(val key: String) {
-        var path: String = ""
-        var previewPath: String? = null
-        var delivered: DeliveredFile? = null
-        var isModified: Boolean = false
-        var isCreated: Boolean = false
-        var addedLines: Int = 0
-        var deletedLines: Int = 0
-        var latestTurn: Int? = null
-        var deliveryTurn: Int? = null
-        var deliveryAppearance: Int = 0
-        var touchTurn: Int? = null
-        var touchAppearance: Int = 0
-    }
-
-    private data class ResolvedPath(
-        val key: String,
-        val display: String,
-        val previewPath: String?,
-    )
-
-    private fun pathResult(raw: String, workspaceRoot: String?): ResolvedPath {
-        val normalized = normalizePath(raw, workspaceRoot)
-        val display = displayPath(normalized, raw)
-        val key = if (normalized.isEmpty()) fallbackKey(lastPathComponent(raw)) else normalized
-        return ResolvedPath(key = key, display = display, previewPath = display)
-    }
-
-    private fun uniquePath(
-        basename: String,
-        candidates: Collection<String>,
-        workspaceRoot: String?,
-    ): String? {
-        val matches = LinkedHashMap<String, String>()
-        for (candidate in candidates) {
-            val normalized = normalizePath(candidate, workspaceRoot)
-            if (normalized.isEmpty()) continue
-            if (lastPathComponent(normalized) != basename) continue
-            if (!matches.containsKey(normalized)) {
-                matches[normalized] = candidate
-            }
-        }
-        return if (matches.size == 1) matches.values.first() else null
-    }
-
-    /** Newest turn first. The same turn keeps the later appearance first. */
-    private fun compareRecency(
-        turn: Int?,
-        appearance: Int,
-        otherTurn: Int?,
-        otherAppearance: Int,
-    ): Int {
-        val left = turn ?: Int.MIN_VALUE
-        val right = otherTurn ?: Int.MIN_VALUE
-        if (left != right) return right.compareTo(left)
-        return otherAppearance.compareTo(appearance)
-    }
-
-    private fun output(bucket: Bucket): SessionOutputFile {
-        val path = if (bucket.path.isEmpty()) bucket.key else bucket.path
-        val (fileName, directory) = split(path)
         return SessionOutputFile(
-            id = bucket.key,
+            id = id,
             path = path,
-            previewPath = bucket.previewPath,
+            previewPath = previewPath,
             fileName = fileName,
             directory = directory,
-            kind = PreviewKind.fromFileName(fileName),
-            delivered = bucket.delivered,
-            isModified = bucket.isModified,
-            isCreated = bucket.isCreated,
-            addedLines = bucket.addedLines,
-            deletedLines = bucket.deletedLines,
-            latestTurn = bucket.latestTurn,
+            kind = kind,
+            delivered = delivered,
+            isModified = obj.coreBool("isModified") ?: false,
+            isCreated = obj.coreBool("isCreated") ?: false,
+            addedLines = obj.coreInt("addedLines")?.toInt() ?: 0,
+            deletedLines = obj.coreInt("deletedLines")?.toInt() ?: 0,
+            latestTurn = obj.coreInt("latestTurn")?.toInt(),
         )
-    }
-
-    private fun split(path: String): Pair<String, String?> {
-        val value = if (path.endsWith("/")) path.dropLast(1) else path
-        val slash = value.lastIndexOf('/')
-        val rawName = if (slash >= 0) value.substring(slash + 1) else value
-        val fileName = rawName.ifEmpty { path }
-        val rawDirectory = when {
-            slash < 0 -> ""
-            slash == 0 -> "/"
-            else -> value.substring(0, slash)
-        }
-        val directory = if (rawDirectory.isEmpty() || rawDirectory == ".") null else rawDirectory
-        return fileName to directory
-    }
-
-    private fun displayPath(normalized: String, raw: String): String {
-        if (normalized.isNotEmpty()) return normalized
-        val trimmed = raw.trim()
-        return if (trimmed.isEmpty()) raw else trimmed
-    }
-
-    private fun newerDetail(
-        existing: DeliveredFile?,
-        incoming: DeliveredFile,
-        appearance: Int,
-        previous: Int,
-    ): DeliveredFile {
-        if (existing == null) return incoming
-        return if (appearance >= previous) {
-            DeliveredFile(incoming.path, incoming.description ?: existing.description)
-        } else {
-            DeliveredFile(existing.path, existing.description ?: incoming.description)
-        }
-    }
-
-    private fun later(current: Int?, next: Int?): Int? = when {
-        current == null -> next
-        next == null -> current
-        else -> maxOf(current, next)
-    }
-
-    private fun fallbackKey(name: String): String = "name:$name"
-
-    private fun lastPathComponent(path: String): String {
-        val value = if (path.endsWith("/")) path.dropLast(1) else path
-        return value.substringAfterLast('/')
-    }
-
-    private fun normalizedRoot(workspaceRoot: String?): String? {
-        var root = workspaceRoot?.trim() ?: return null
-        if (root.isEmpty()) return null
-        while (root.endsWith("/") && root.length > 1) {
-            root = root.dropLast(1)
-        }
-        while (root.startsWith("./")) {
-            root = root.removePrefix("./")
-        }
-        return root.ifEmpty { null }
     }
 }

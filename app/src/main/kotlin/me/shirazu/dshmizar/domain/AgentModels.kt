@@ -1,5 +1,6 @@
 package me.shirazu.dshmizar.domain
 
+import me.shirazu.mizar.kit.core.withCore
 import me.shirazu.mizar.kit.HostEngine
 import me.shirazu.mizar.kit.SessionRow
 import me.shirazu.mizar.kit.WorkspaceGroup
@@ -315,20 +316,41 @@ object AgentScoping {
         return AgentEngine.fromWire(id.substring(0, colon))
     }
 
-    /** The session rows a connection bound to [engine] may draw. */
+    /**
+     * The session rows a connection bound to [engine] may draw.
+     *
+     * The rule lives only in `Mizar-Core`; a bridge failure propagates rather than
+     * silently switching to a second Kotlin filter.
+     */
     fun sessions(rows: List<SessionRow>, engine: AgentEngine?): List<SessionRow> {
         if (engine == null) return rows
-        return rows.filter { row -> namedEngine(row.sessionId)?.let { it == engine } ?: true }
+        val input = me.shirazu.mizar.kit.WIRE_JSON.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(SessionRow.serializer()),
+            rows,
+        )
+        val output = withCore { core ->
+            core.workspaceCatalogScopeSessionsJson(input, engine.wireName)
+        }
+        return me.shirazu.mizar.kit.WIRE_JSON.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(SessionRow.serializer()),
+            output,
+        )
     }
 
     /** The workspace rows a connection bound to [engine] may draw. */
     fun workspaces(rows: List<WorkspaceRow>, engine: AgentEngine?): List<WorkspaceRow> {
         if (engine == null) return rows
-        return rows.filter { row ->
-            // The Android kit's `WorkspaceRow` has no `engine` field yet; when it
-            // arrives the explicit value goes in this call and the rule does not move.
-            namedEngine(row.workspaceId)?.let { it == engine } ?: true
+        val input = me.shirazu.mizar.kit.WIRE_JSON.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(WorkspaceRow.serializer()),
+            rows,
+        )
+        val output = withCore { core ->
+            core.workspaceCatalogScopeWorkspacesJson(input, engine.wireName)
         }
+        return me.shirazu.mizar.kit.WIRE_JSON.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(WorkspaceRow.serializer()),
+            output,
+        )
     }
 
     /**

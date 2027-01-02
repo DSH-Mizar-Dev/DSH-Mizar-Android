@@ -223,6 +223,39 @@ class PreviewCacheStoreTest {
     }
 
     @Test
+    fun `legacy host session sha256 layout stays readable and is what new writes use`() {
+        val legacyTarget = target(hostId = "h1", sessionId = "s1", path = "docs/report.md")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("docs/report.md".toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) }
+        val legacyFile = File(root, "h1/s1/$digest").apply {
+            parentFile?.mkdirs()
+            writeBytes("from an older install".toByteArray())
+        }
+        File(root, PreviewCacheStore.INDEX_FILE_NAME).writeText(
+            """
+            {"version":1,"entries":[{
+              "hostId":"h1","sessionId":"s1","path":"docs/report.md","name":"report.md",
+              "byteSize":${legacyFile.length()},"savedAt":100,"lastUsedAt":100
+            }]}
+            """.trimIndent(),
+        )
+
+        val store = newStore()
+        assertTrue(store.has(legacyTarget))
+        assertEquals("from an older install", store.get(legacyTarget)!!.readText())
+
+        val freshBytes = "written now".toByteArray()
+        assertTrue(store.put(target(hostId = "h2", sessionId = "s2", path = "src/Main.kt"), sourceFile("Main.kt", freshBytes)))
+        val freshDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("src/Main.kt".toByteArray(Charsets.UTF_8))
+            .joinToString("") { byte -> "%02x".format(byte) }
+        val freshPath = File(root, "h2/s2/$freshDigest")
+        assertTrue(freshPath.isFile)
+        assertArrayEquals(freshBytes, freshPath.readBytes())
+    }
+
+    @Test
     fun `clear removes preview cache but leaves sent media beside it`() {
         val sentMedia = File(filesDir, "sent-media/s1/original.jpg").apply {
             parentFile?.mkdirs()

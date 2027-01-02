@@ -42,6 +42,10 @@ internal sealed interface RouteOutcome<out T> {
  *    keeps the earlier one so the answer is stable.
  *  - **A cancelled attempt is not a failure.** Cancellation is how a loser leaves; it
  *    must not be weighed, reported, or remembered.
+ * Core exposes `routeAllowed/routeAllows/reconnectRoutes`; this race intentionally
+ * starts every endpoint the caller supplies in parallel (handshake timeout is the
+ * cost being avoided), so policy filtering stays with the dial plan and only the
+ * per-route failure weighting lives here until the link pump is wired.
  */
 internal class RouteRace(
     private val scope: CoroutineScope,

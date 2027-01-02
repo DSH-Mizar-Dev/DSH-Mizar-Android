@@ -104,6 +104,14 @@ class OkHttpWebSocketTransport(
     private var inbox = Channel<Incoming?>(Channel.UNLIMITED)
 
     override suspend fun connect(url: String, headers: Map<String, String>) {
+        // A punched MizarNet ticket is not an HTTP WebSocket URL. Only a transport
+        // that actually drives the UDP punch engine may open it.
+        if (url.startsWith("mizar-net:", ignoreCase = true)) {
+            throw MizarError(
+                "BAD_AUTHORITY",
+                "the WebSocket transport does not dial MizarNet tickets",
+            )
+        }
         inbox = Channel(Channel.UNLIMITED)
         val opened = CompletableDeferred<Unit>()
         val builder = Request.Builder().url(url)

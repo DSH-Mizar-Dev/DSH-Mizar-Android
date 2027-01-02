@@ -1,5 +1,12 @@
 package me.shirazu.mizar.kit
 
+import me.shirazu.mizar.kit.core.CoreJson
+import me.shirazu.mizar.kit.core.MizarCore
+import me.shirazu.mizar.kit.core.MizarCoreException
+import me.shirazu.mizar.kit.core.withCore
+import uniffi.mizar_ffi.FfiException
+import uniffi.mizar_ffi.StateAppliedKind
+import uniffi.mizar_ffi.StateChannelCore
 import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
@@ -163,23 +170,14 @@ data class StateFrame(
      * bug in the producer, not a corrupt frame, and the receiver's `textSeq` check
      * reports it as a gap.
      */
-    fun encode(): ByteArray {
-        var payload = text.encodeToByteArray()
-        if (payload.size > MAX_PAYLOAD_BYTES) {
-            var take = MAX_PAYLOAD_BYTES
-            while (take > 0 && payload[take].toInt() and 0xC0 == 0x80) take--
-            payload = payload.copyOfRange(0, take)
-        }
-        val out = ByteArray(HEADER_LEN + payload.size)
-        out[0] = MAGIC.toByte()
-        out[1] = state.code.toByte()
-        out[2] = flags.bits.toByte()
-        writeU32(out, 3, interval)
-        writeU32(out, 7, textSeq)
-        out[11] = ((payload.size ushr 8) and 0xFF).toByte()
-        out[12] = (payload.size and 0xFF).toByte()
-        payload.copyInto(out, HEADER_LEN)
-        return out
+    fun encode(): ByteArray = withCore { core ->
+        core.stateFrameEncode(
+            stateCode = state.code.toUByte(),
+            flags = flags.bits.toUByte(),
+            interval = interval.toUInt(),
+            textSeq = textSeq.toUInt(),
+            text = text,
+        )
     }
 
     companion object {
@@ -194,8 +192,6 @@ data class StateFrame(
 
         /** When a phone should consider an interval dead: slightly over two missed beats. */
         const val STALE_AFTER_MILLIS: Long = 12_000
-
-        private const val MAX_PAYLOAD_BYTES = 0xFFFF
 
         /** Start a new interval. The first frame is a snapshot even when empty. */
         fun begin(state: SessionState, interval: Long, text: String = ""): StateFrame {
@@ -258,64 +254,9 @@ data class StateFrame(
          * frame is additive, and one unreadable binary message must be skipped and
          * logged, never allowed to break the connection.
          */
-        fun decode(bytes: ByteArray): Result<StateFrame> {
-            if (bytes.size < HEADER_LEN) return Result.failure(StateFrameError.Truncated())
-            if (bytes[0].toInt() and 0xFF != MAGIC) {
-                return Result.failure(StateFrameError.NotAStateFrame())
-            }
-
-            val code = bytes[1].toInt() and 0xFF
-            val state = SessionState.fromCodeOrNull(code)
-                ?: return Result.failure(StateFrameError.UnknownState(code))
-            val flags = StateFrameFlags.of(bytes[2].toInt() and 0xFF)
-            val interval = readU32(bytes, 3)
-            val textSeq = readU32(bytes, 7)
-            val length = ((bytes[11].toInt() and 0xFF) shl 8) or (bytes[12].toInt() and 0xFF)
-            if (bytes.size != HEADER_LEN + length) {
-                return Result.failure(StateFrameError.LengthMismatch())
-            }
-
-            val hasText = StateFrameFlag.APPEND in flags
-            // A heartbeat is a promise that nothing changed. Checked first so the
-            // error names the real fault instead of a downstream symptom.
-            if (StateFrameFlag.HEARTBEAT in flags && (hasText || length != 0)) {
-                return Result.failure(StateFrameError.ContradictoryFlags())
-            }
-            if (!hasText && length != 0) {
-                return Result.failure(StateFrameError.ContradictoryFlags())
-            }
-            if (hasText && !state.carriesText) {
-                return Result.failure(StateFrameError.TextNotAllowed(code))
-            }
-
-            val text = try {
-                Charsets.UTF_8.newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes, HEADER_LEN, length))
-                    .toString()
-            } catch (_: CharacterCodingException) {
-                return Result.failure(StateFrameError.NotUTF8())
-            }
-
-            return Result.success(
-                StateFrame(state = state, interval = interval, textSeq = textSeq, flags = flags, text = text),
-            )
-        }
-
-        private fun writeU32(out: ByteArray, offset: Int, value: Long) {
-            val bits = value and 0xFFFF_FFFFL
-            out[offset] = ((bits ushr 24) and 0xFF).toByte()
-            out[offset + 1] = ((bits ushr 16) and 0xFF).toByte()
-            out[offset + 2] = ((bits ushr 8) and 0xFF).toByte()
-            out[offset + 3] = (bits and 0xFF).toByte()
-        }
-
-        private fun readU32(bytes: ByteArray, offset: Int): Long =
-            ((bytes[offset].toLong() and 0xFF) shl 24) or
-                ((bytes[offset + 1].toLong() and 0xFF) shl 16) or
-                ((bytes[offset + 2].toLong() and 0xFF) shl 8) or
-                (bytes[offset + 3].toLong() and 0xFF)
+        fun decode(bytes: ByteArray): Result<StateFrame> = CoreJson.stateFrameResult(
+            withCore { core -> core.stateFrameDecode(bytes) },
+        )
     }
 }
 
@@ -420,74 +361,59 @@ enum class StateApplied {
  *  - a terminal state never goes stale: "failed" stays true after the host
  *    disconnects, because the failure already happened.
  */
-class StateChannel {
+class StateChannel : AutoCloseable {
+
+    private val core = StateChannelCore()
 
     /** The interval currently displayed, `null` before the first frame. */
-    var interval: Long? = null
-        private set
+    val interval: Long? get() = core.interval()?.toLong()
 
     /** The state being shown. */
-    var state: SessionState? = null
-        private set
+    val state: SessionState? get() = core.stateCode()?.let { SessionState.fromCodeOrNull(it.toInt()) }
 
     /** The body text accumulated in this interval. */
-    var text: String = ""
-        private set
+    val text: String get() = core.text()
 
     /** Whether the stream in this interval has been marked final. */
-    var finished: Boolean = false
-        private set
-
-    /** When the last frame of the current interval arrived (epoch ms). */
-    private var lastAtMillis: Long = 0
+    val finished: Boolean get() = core.finished()
 
     /**
      * Feed a frame.
+     *
+     * The interval/append/gap/terminal rules live in `Mizar-Core`'s
+     * `StateChannelCore`; the shell keeps only the public projection.
      *
      * @param frame the frame as received.
      * @param nowMillis the receiver's clock, used only for staleness.
      * @returns what the display should do.
      */
     fun apply(frame: StateFrame, nowMillis: Long): StateApplied {
-        val current = interval
-        if (current == null) return begin(frame, nowMillis)
-        if (frame.interval < current) return StateApplied.STALE
-        if (frame.interval > current) return begin(frame, nowMillis)
-
-        // Same interval.
-        lastAtMillis = nowMillis
-        if (frame.isHeartbeat) return StateApplied.RENEWED
-        if (StateFrameFlag.SNAPSHOT in frame.flags) {
-            text = frame.text
-        } else if (StateFrameFlag.APPEND in frame.flags) {
-            if (frame.textSeq != text.encodeToByteArray().size.toLong()) return StateApplied.STALE
-            text += frame.text
+        val applied = try {
+            core.apply(
+                stateCode = frame.state.code.toUByte(),
+                flags = frame.flags.bits.toUByte(),
+                interval = frame.interval.toUInt(),
+                textSeq = frame.textSeq.toUInt(),
+                text = frame.text,
+                nowMs = nowMillis,
+            )
+        } catch (error: FfiException) {
+            throw MizarCoreException(error, MizarCore.kindOf(error))
         }
-        if (StateFrameFlag.FINAL in frame.flags) {
-            finished = true
-            return StateApplied.FINISHED
-        }
-        return if (StateFrameFlag.APPEND in frame.flags || StateFrameFlag.SNAPSHOT in frame.flags) {
-            StateApplied.UPDATED
-        } else {
-            StateApplied.RENEWED
+        return when (applied) {
+            StateAppliedKind.BEGAN -> StateApplied.BEGAN
+            StateAppliedKind.RENEWED -> StateApplied.RENEWED
+            StateAppliedKind.UPDATED -> StateApplied.UPDATED
+            StateAppliedKind.FINISHED -> StateApplied.FINISHED
+            StateAppliedKind.STALE -> StateApplied.STALE
         }
     }
 
     /** Whether the host has gone quiet on an interval that promised heartbeats. */
-    fun isStale(nowMillis: Long): Boolean {
-        val shown = state ?: return false
-        if (!shown.needsHeartbeat) return false
-        return nowMillis - lastAtMillis > StateFrame.STALE_AFTER_MILLIS
-    }
+    fun isStale(nowMillis: Long): Boolean = core.isStale(nowMillis)
 
-    private fun begin(frame: StateFrame, nowMillis: Long): StateApplied {
-        interval = frame.interval
-        state = frame.state
-        val carriesText = StateFrameFlag.SNAPSHOT in frame.flags || StateFrameFlag.APPEND in frame.flags
-        text = if (carriesText) frame.text else ""
-        finished = StateFrameFlag.FINAL in frame.flags
-        lastAtMillis = nowMillis
-        return StateApplied.BEGAN
+    /** Release the native state-channel state machine. */
+    override fun close() {
+        core.close()
     }
 }

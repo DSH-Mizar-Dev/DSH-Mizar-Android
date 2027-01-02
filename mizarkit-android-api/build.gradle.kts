@@ -35,6 +35,16 @@ kotlin {
  * The `android.jar` to compile against, resolved lazily so that a machine without
  * the platform only fails when this check actually runs -- not on every build.
  */
+fun sdkDirectory(): File? = sequenceOf(
+    rootProject.file("local.properties")
+        .takeIf { it.isFile }
+        ?.let { file ->
+            Properties().apply { file.inputStream().use { load(it) } }.getProperty("sdk.dir")
+        },
+    System.getenv("ANDROID_HOME"),
+    System.getenv("ANDROID_SDK_ROOT"),
+).filterNotNull().map(::File).firstOrNull { it.isDirectory }
+
 val androidJar: Provider<File> = providers.provider {
     val explicit = (findProperty("androidApiJar") as String?)?.let(::File)
     if (explicit != null) {
@@ -43,16 +53,7 @@ val androidJar: Provider<File> = providers.provider {
     }
 
     val level = (findProperty("androidApiLevel") as String?) ?: "26"
-    val sdk = sequenceOf(
-        rootProject.file("local.properties")
-            .takeIf { it.isFile }
-            ?.let { file ->
-                Properties().apply { file.inputStream().use { load(it) } }.getProperty("sdk.dir")
-            },
-        System.getenv("ANDROID_HOME"),
-        System.getenv("ANDROID_SDK_ROOT"),
-    ).filterNotNull().map(::File).firstOrNull { it.isDirectory }
-
+    val sdk = sdkDirectory()
     val jar = sdk?.resolve("platforms/android-$level/android.jar")
     require(jar != null && jar.isFile) {
         buildString {
@@ -65,17 +66,36 @@ val androidJar: Provider<File> = providers.provider {
     jar
 }
 
+// The generated UniFFI binding references `java.lang.ref.Cleaner` only from
+// its guarded Java 9 cleaner branch; on API 26 `Class.forName` throws and the
+// JNA cleaner is used. Compile against just those API-33 class files alongside
+// the API-26 jar so the rest of the kit is still checked against minSdk.
+val androidApiCompatJar = tasks.register<Jar>("androidApiCompatJar") {
+    val sdk = sdkDirectory()
+    val platformJar = sdk?.resolve("platforms/android-36/android.jar")
+    require(platformJar != null && platformJar.isFile) {
+        "No android-36 android.jar for the guarded java.lang.ref.Cleaner stub. Install platforms;android-36."
+    }
+    from(zipTree(platformJar)) {
+        include("java/lang/ref/Cleaner*.class")
+    }
+    archiveFileName.set("android-api-compat.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("androidApiCompat"))
+}
+
 sourceSets["main"].kotlin.setSrcDirs(listOf(rootProject.file("mizarkit/src/main/kotlin")))
 
 dependencies {
     // Same surface the real module compiles against, minus the JDK: without these
     // the sources would fail on unresolved references before reaching the API
     // question this module exists to ask.
-    compileOnly(files(androidJar))
+    compileOnly(files(androidJar, androidApiCompatJar.flatMap { it.archiveFile }))
     compileOnly(libs.kotlinx.serialization.json)
     compileOnly(libs.kotlinx.coroutines.core)
     compileOnly(libs.okhttp)
-    compileOnly(libs.bouncycastle.provider)
+    // The generated UniFFI binding imports com.sun.jna; compile against the same
+    // jar the app ships so this module sees the real binding surface.
+    compileOnly("net.java.dev.jna:jna:5.17.0")
 }
 
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

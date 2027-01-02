@@ -49,6 +49,9 @@ import me.shirazu.dshmizar.domain.ComposerInputCoordinator
 import me.shirazu.dshmizar.domain.NarrativeCoordinator
 import me.shirazu.dshmizar.domain.SendCoordinator
 import me.shirazu.dshmizar.domain.isArchivableSentMedia
+import me.shirazu.mizar.kit.core.DirectoryCore
+import me.shirazu.mizar.kit.core.parseCoreObject
+import me.shirazu.mizar.kit.core.withCore
 import me.shirazu.dshmizar.store.SentMediaStore
 import me.shirazu.dshmizar.store.PreviewCacheStore
 import me.shirazu.dshmizar.store.toSentMediaSource
@@ -911,6 +914,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         dictation.close()
         localEnhancementModel.close()
+        previewHistoryStore.close()
         LiveTurnCommands.install(null)
         LiveTurn.hide(getApplication())
         monitor.stopConnectionWatch()
@@ -3250,7 +3254,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     /** The child's usage-frame title, else the first line of its first prompt. */
     private suspend fun readSubagentTitle(socket: MizarConnection, childId: String): String? {
         val fromStats = runCatching {
-            socket.call<SessionStatsResult>("session.stats", payload("sessionId" to jsonString(childId)))
+            socket.call<SessionStatsResult>("session.stats", sessionPayload(childId))
         }.getOrNull()?.stats?.title?.takeIf { it.isNotBlank() }
         if (fromStats != null) {
             note("subagent title $childId -> stats")
@@ -3729,16 +3733,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val normalized = AgentSwitchPolicy.normalized(target)
         val ids = sessions.mapTo(HashSet()) { it.sessionId }
         runCatching {
-            indexStore.save(
-                SessionIndex(
-                    hostId = host.hostId,
-                    storageKey = agentDirectoryKey(host.storageKey, normalized),
-                    sessions = sessions,
-                    titles = titles.filterKeys { it in ids },
-                    workspacePaths = workspacePaths.distinct(),
-                    updatedAtMillis = System.currentTimeMillis(),
-                ),
+            val storageKey = agentDirectoryKey(host.storageKey, normalized)
+            val now = System.currentTimeMillis()
+            val local = SessionIndex(
+                hostId = host.hostId,
+                storageKey = storageKey,
+                sessions = sessions,
+                titles = titles.filterKeys { it in ids },
+                workspacePaths = workspacePaths.distinct(),
+                updatedAtMillis = now,
             )
+            // The shared directory core owns normalized rows; the shell keeps its
+            // agent-scoped storage key and epoch milliseconds.
+            val persisted = DirectoryCore.shared.adoptAndReadIndex(local, now)
+            indexStore.save(persisted)
         }.onFailure { note("agent directory cache write failed: ${it.message}") }
     }
 
@@ -4063,7 +4071,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching {
                         socket.call<SessionStatsResult>(
                             "session.stats",
-                            payload("sessionId" to jsonString(row.sessionId)),
+                            sessionPayload(row.sessionId),
                         )
                     }.getOrNull()?.let { stats ->
                         runCatching {
@@ -7200,7 +7208,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 socket.call<ArchiveSessionResult>(
                     "session.archive",
-                    payload("sessionId" to jsonString(sessionId)),
+                    sessionPayload(sessionId),
                 )
             }.onSuccess {
                 if (_state.value.selectedSessionId == sessionId) selectSession(null)
@@ -7308,6 +7316,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun payload(vararg members: Pair<String, kotlinx.serialization.json.JsonElement>): JsonObject =
         buildJsonObject { for ((key, value) in members) put(key, value) }
+
+    /** The `{"sessionId": ...}` payload shared by session-only requests. */
+    private fun sessionPayload(sessionId: String): JsonObject =
+        parseCoreObject(withCore { core -> core.sessionIdJson(sessionId) })
+            ?: throw IllegalStateException("Mizar-Core produced an invalid sessionId payload")
 
     /**
      * The address every page read starts with.

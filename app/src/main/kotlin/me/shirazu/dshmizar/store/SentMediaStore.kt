@@ -1,5 +1,6 @@
 package me.shirazu.dshmizar.store
 
+import me.shirazu.mizar.kit.core.withCore
 import android.content.Context
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -161,8 +162,9 @@ fun DraftAttachment.toSentMediaSource(): SentMediaSource = SentMediaSource(
 /**
  * Trim outer whitespace and normalize line endings for prompt matching.
  */
-fun normalizePromptKey(text: String): String =
-    text.replace("\r\n", "\n").replace('\r', '\n').trim()
+fun normalizePromptKey(text: String): String = withCore { core ->
+    core.sentMediaPromptKey(text.replace("\r\n", "\n").replace('\r', '\n'))
+}
 
 /**
  * Strip the `[File: name]` + host path blocks the desktop appends to a user
@@ -240,6 +242,12 @@ internal data class SentMediaIndex(
  * [record] off the main thread because it streams files to disk. The primary
  * constructor takes an injected directory and has no Android dependency; the
  * [Context] constructor is the production default.
+ *
+ * Shared core owns media-only detection and prompt-key trimming. The persisted
+ * archive stays Android-shaped (epoch-ms dates, original/display/thumbnail names,
+ * per-item SHA-256, lease timestamps and the versioned `SentMediaIndex` wrapper);
+ * the core `SentMediaBundle` codec is the iOS reference-date bare array and would
+ * drop those fields.
  */
 class SentMediaStore(
     private val rootDirectory: File,
@@ -295,7 +303,9 @@ class SentMediaStore(
         val normalizedPrompt = normalizePromptKey(promptText)
         val userTyped = rawUserText != null && rawUserText.trim().isNotEmpty()
         val mediaOnly = if (rawUserText != null) {
-            rawUserText.trim().isEmpty()
+            me.shirazu.mizar.kit.core.withCore { core ->
+                core.sentMediaIsMediaOnly(rawUserText)
+            }
         } else {
             isMediaOnlyPrompt(normalizedPrompt)
         }

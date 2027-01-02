@@ -1,11 +1,17 @@
 package me.shirazu.mizar.kit
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import me.shirazu.mizar.kit.core.DirectoryCore
+import me.shirazu.mizar.kit.core.coreString
+import me.shirazu.mizar.kit.core.parseCoreArray
+import me.shirazu.mizar.kit.core.withCore
 
 /**
  * `session.messages`.
@@ -488,12 +494,8 @@ data class ConversationTurn(
         }
 
         /** Every item from both lists, once, in log order. The second list wins on a collision. */
-        fun union(first: List<ConversationItem>, second: List<ConversationItem>): List<ConversationItem> {
-            val byId = LinkedHashMap<String, ConversationItem>()
-            for (item in first) byId[item.id] = item
-            for (item in second) byId[item.id] = item
-            return byId.values.sortedWith(ConversationItem.PRECEDES)
-        }
+        fun union(first: List<ConversationItem>, second: List<ConversationItem>): List<ConversationItem> =
+            coreMergedItems(first, second)
 
         /**
          * The reason a turn did not finish, when it is one.
@@ -511,6 +513,10 @@ object Conversation {
 
     /** Everything a page of records draws, oldest first. */
     fun items(result: SessionMessagesResult): List<ConversationItem> {
+        // The shared kernel owns the projection of plain message pages. Rich
+        // Android-only rows (tools, attachments, attempts) stay on the shell
+        // projection below because the kernel's cache codec has no shape for them.
+        corePlainItems(result.records)?.let { return it }
         val out = mutableListOf<ConversationItem>()
         for (raw in result.records) {
             for (item in recordItems(SessionRecord(raw))) {
@@ -832,13 +838,170 @@ object Conversation {
     }
 }
 
+/**
+ * Project a plain page through `Mizar-Core` when every record is one of the
+ * message events the shared codec represents; `null` asks the caller to use the
+ * richer Android projection (tools, attachments, streamed attempts).
+ */
+private fun corePlainItems(records: List<JsonElement>): List<ConversationItem>? {
+    if (records.isEmpty()) return null
+    val timestamps = HashMap<String, Long?>()
+    for (raw in records) {
+        val record = SessionRecord(raw)
+        val name = record.eventName
+        when (name) {
+            "user/message", "assistant/message" -> {
+                val data = record.payload["data"]
+                val parts = data["message"]["content"].arrayValue() ?: data["content"].arrayValue()
+                if (name == "assistant/message") {
+                    val hasText = parts?.any {
+                        it["type"].stringValue() == "text" && it["text"].stringValue() != null
+                    } == true
+                    if (!hasText) return null
+                }
+                if (parts?.any {
+                        val type = it["type"].stringValue()
+                        type == "image" || type == "file"
+                    } == true
+                ) return null
+            }
+            "system/message", "turn/start", "turn/end", "step/start", "step/end" -> Unit
+            else -> return null
+        }
+        if (timestamps.containsKey(record.recordId)) return null
+        timestamps[record.recordId] = record.timestampMillis
+    }
+    val projected = withCore { core -> core.conversationItemsJson(JsonArray(records).toString()) }
+    val array = parseCoreArray(projected)
+        ?: throw IllegalStateException("Mizar-Core returned an invalid conversation item list")
+    val out = ArrayList<ConversationItem>(array.size)
+    for (element in array) {
+        val obj = element as? JsonObject
+            ?: throw IllegalStateException("Mizar-Core returned a non-object conversation item")
+        val id = obj.coreString("id")
+            ?: throw IllegalStateException("Mizar-Core returned a conversation item without an id")
+        val at = timestamps[id]
+        when (val kind = obj.coreString("kind")) {
+            "user" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.USER,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "assistant" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.ASSISTANT,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "system" -> out += ConversationItem.Message(
+                id = id,
+                role = ConversationItem.Role.SYSTEM,
+                text = obj.coreString("text").orEmpty(),
+                atMillis = at,
+            )
+            "failure" -> out += ConversationItem.Failure(
+                id = id,
+                message = obj.coreString("message").orEmpty(),
+                atMillis = at,
+            )
+            else -> throw IllegalStateException("Mizar-Core returned an unknown conversation item kind: $kind")
+        }
+    }
+    return out
+}
+
 /** Fold a fresh page of items into what is already held. */
-fun mergeConversations(cached: List<ConversationItem>, fresh: List<ConversationItem>): List<ConversationItem> {
-    val byId = LinkedHashMap<String, ConversationItem>()
-    for (item in cached) byId[item.id] = item
-    // Fresh wins on a collision: it is the host's current answer.
-    for (item in fresh) byId[item.id] = item
-    return byId.values.sortedWith(ConversationItem.PRECEDES)
+fun mergeConversations(cached: List<ConversationItem>, fresh: List<ConversationItem>): List<ConversationItem> =
+    coreMergedItems(cached, fresh)
+
+/**
+ * Run the union over the shared item codec. The kernel owns deduplication and
+ * fresh-wins; the original shell objects (including Android's rich tool,
+ * attachment and notice rows the cache codec has no shape for) are reattached by
+ * id and ordered with Android's time-first comparator. A kernel failure
+ * propagates rather than falling back to a second merge implementation.
+ */
+private fun coreMergedItems(
+    cached: List<ConversationItem>,
+    fresh: List<ConversationItem>,
+): List<ConversationItem> {
+    val cachedJson = coreItemsJson(cached)
+    val freshJson = coreItemsJson(fresh)
+    val merged = withCore { core -> core.mergeConversationsJson(cachedJson, freshJson) }
+    val array = parseCoreArray(merged)
+        ?: throw IllegalStateException("Mizar-Core returned an invalid merged conversation")
+    val byId = HashMap<String, ConversationItem>(cached.size + fresh.size)
+    // Baseline stable ordering: cached positions first, then fresh new ids,
+    // with fresh objects winning on a collision.
+    val insertionOrder = HashMap<String, Int>(cached.size + fresh.size)
+    var nextIndex = 0
+    for (item in cached) {
+        if (!insertionOrder.containsKey(item.id)) insertionOrder[item.id] = nextIndex++
+        byId[item.id] = item
+    }
+    for (item in fresh) {
+        if (!insertionOrder.containsKey(item.id)) insertionOrder[item.id] = nextIndex++
+        byId[item.id] = item
+    }
+    val out = ArrayList<ConversationItem>(array.size)
+    for (element in array) {
+        val id = (element as? JsonObject)?.coreString("id")
+            ?: throw IllegalStateException("Mizar-Core returned a merged item without an id")
+        out += byId[id]
+            ?: throw IllegalStateException("Mizar-Core returned an unknown merged item id: $id")
+    }
+    val comparator = Comparator<ConversationItem> { left, right ->
+        val ordered = ConversationItem.PRECEDES.compare(left, right)
+        if (ordered != 0) ordered else {
+            insertionOrder[left.id].orZero().compareTo(insertionOrder[right.id].orZero())
+        }
+    }
+    out.sortWith(comparator)
+    return out
+}
+
+private fun Int?.orZero(): Int = this ?: 0
+
+/**
+ * Encode every shell item into the shared cache codec's minimal shape. Rich rows
+ * are represented by id + time only because the kernel returns ids we reattach
+ * to the original objects; items without a timestamp use a neutral date.
+ */
+private fun coreItemsJson(items: List<ConversationItem>): String {
+    val encoded = ArrayList<JsonObject>(items.size)
+    for (item in items) {
+        val at = item.atMillis?.let(DirectoryCore::coreReferenceSeconds) ?: 0.0
+        val obj = when (item) {
+            is ConversationItem.Message -> {
+                val kind = when (item.role) {
+                    ConversationItem.Role.USER -> "user"
+                    ConversationItem.Role.ASSISTANT -> "assistant"
+                    ConversationItem.Role.SYSTEM -> "system"
+                }
+                buildJsonObject {
+                    put("id", JsonPrimitive(item.id))
+                    put("text", JsonPrimitive(item.text))
+                    put("at", JsonPrimitive(at))
+                    put("kind", JsonPrimitive(kind))
+                }
+            }
+            is ConversationItem.Failure -> buildJsonObject {
+                put("id", JsonPrimitive(item.id))
+                put("message", JsonPrimitive(item.message))
+                put("at", JsonPrimitive(at))
+                put("kind", JsonPrimitive("failure"))
+            }
+            else -> buildJsonObject {
+                put("id", JsonPrimitive(item.id))
+                put("text", JsonPrimitive(""))
+                put("at", JsonPrimitive(at))
+                put("kind", JsonPrimitive("user"))
+            }
+        }
+        encoded += obj
+    }
+    return JsonArray(encoded).toString()
 }
 
 /**
